@@ -13,7 +13,7 @@ final class safeFiles
         if (!securityPolicy::validToken($token)) throw new \DomainException('revoked');
         $command = json_encode(['op' => $op, 'path' => $path, 'target' => $target, 'offset' => $offset, 'length' => $length, 'token' => $token,
             'fallbackRoots' => securityPolicy::adminAllowed($token) ? [] : securityPolicy::roots($token), 'uploadDirectory' => securityPolicy::uploadDirectory(),
-            'directoryStatsSeconds' => $details ? securityPolicy::limit('DIRECTORY_STATS_SECONDS', 2) : 0,
+            'directoryStatsSeconds' => $details ? min(securityPolicy::limit('DIRECTORY_STATS_SECONDS', 5), 15) : 0,
             'tokenFile' => securityPolicy::tokenFile(), 'base' => appController::baseDir(),
             'trashDirectory' => securityPolicy::dataPath('trash', appController::baseDir() . '.runtime/trash')] + $parameters, JSON_THROW_ON_ERROR) . "\n";
         if ((self::$active[$token] ?? 0) >= securityPolicy::limit('FILESYSTEM_PER_USER', 8) || self::$total >= securityPolicy::limit('FILESYSTEM_TOTAL', 32)) throw new \DomainException('Filesystem quota exceeded');
@@ -107,6 +107,21 @@ final class safeFiles
                 return array_values(array_filter($group['entries'], static fn(array $entry): bool => empty($entry['denied'])));
             }, $operation['result']['groups'] ?? []);
         } finally { self::close($operation); }
+    }
+
+    public static function directoryIdentity(string $path, string $token): array
+    {
+        $operation = self::start('directory-identity', $path, $token);
+        try { return $operation['result']['stamp']; }
+        finally { self::close($operation); }
+    }
+
+    public static function directorySize(string $path, string $token): array
+    {
+        $seconds = max(1, min(45, securityPolicy::limit('FILESYSTEM_TIMEOUT_SECONDS', 60) - 2));
+        $operation = self::start('directory-size', $path, $token, parameters: ['sizeSeconds' => $seconds]);
+        try { return $operation['result']; }
+        finally { self::close($operation); }
     }
 
     public static function listing(string $path, string $token, bool $strict = false, bool $details = false): array

@@ -270,32 +270,36 @@ class Files:
         info = os.fstat(fd)
         seen = set() if seen is None else seen
         identity = (info.st_dev, info.st_ino)
-        if identity in seen or len(seen) >= 128:
+        if identity in seen:
             return 0
+        if len(seen) >= 128:
+            return None
         seen = seen | {identity}
         size = info.st_size
-        for name in os.listdir(fd):
-            if time.monotonic() > deadline:
-                return None
-            item = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            if stat.S_ISDIR(item.st_mode):
-                child = openat2(fd, name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-                try:
-                    amount = self.directory_size(child, deadline, seen)
-                finally:
-                    os.close(child)
-                if amount is None:
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                if time.monotonic() > deadline:
                     return None
-                size += amount
-            else:
-                # du-compatible metadata: count link bytes, never follow links.
-                size += item.st_size
+                item = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(item.st_mode):
+                    child = openat2(fd, entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                    try:
+                        amount = self.directory_size(child, deadline, seen)
+                    finally:
+                        os.close(child)
+                    if amount is None:
+                        return None
+                    size += amount
+                else:
+                    # Count link bytes, never follow links.
+                    size += item.st_size
         return size
 
     def entries(self, path):
         fd = self.open(path, os.O_RDONLY | os.O_DIRECTORY)
         result = []
-        deadline = time.monotonic() + self.request.get('directoryStatsSeconds', 0)
+        budget = self.request.get('directoryStatsSeconds', 0)
+        deadline = time.monotonic() + min(budget * 3, 15)
         for name in os.listdir(fd):
             try:
                 item = os.stat(name, dir_fd=fd, follow_symlinks=False)
@@ -309,14 +313,17 @@ class Files:
                     continue
                 count = None
                 size = item.st_size
-                if stat.S_ISDIR(item.st_mode) and time.monotonic() <= deadline:
+                if stat.S_ISDIR(item.st_mode) and budget > 0:
+                    size = None
+                if stat.S_ISDIR(item.st_mode) and budget > 0 and time.monotonic() < deadline:
                     child = None
                     try:
                         child = self.open(os.path.join(path, name), os.O_RDONLY | os.O_DIRECTORY) if link else openat2(fd, name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
                         if link:
                             self.fds.remove(child)
+                        folder_deadline = min(deadline, time.monotonic() + budget)
                         count = len(os.listdir(child))
-                        size = self.directory_size(child, deadline)
+                        size = self.directory_size(child, folder_deadline)
                     except OSError:
                         size = None
                     finally:
@@ -778,6 +785,21 @@ def main():
                         files.release(fd)
             files.authorize()
             reply({'ok': True, 'result': {'matched': matched}})
+        elif op in ('directory-size', 'directory-identity'):
+            fd = files.open(path, os.O_RDONLY | os.O_DIRECTORY)
+            info = os.fstat(fd)
+            stamp = [info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns]
+            if op == 'directory-identity':
+                files.authorize()
+                reply({'ok': True, 'result': {'stamp': stamp}})
+                return 0
+            deadline = time.monotonic() + min(45, max(1, request.get('sizeSeconds', 40)))
+            try:
+                size = files.directory_size(fd, deadline)
+            except OSError:
+                size = None
+            files.authorize()
+            reply({'ok': True, 'result': {'size': size, 'stamp': stamp}})
         elif op == 'list-many':
             paths = request.get('paths')
             if not isinstance(paths, list) or len(paths) > 64 or any(not isinstance(item, str) or len(item) > 8192 for item in paths):

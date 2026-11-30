@@ -184,8 +184,57 @@
         return imageExtensions.includes(extension.toLowerCase());
     }
 
+    let folderSizeJob = null;
+    function cancelFolderSizes() {
+        folderSizeJob?.abort();
+        folderSizeJob = null;
+    }
+    async function updateFolderSizes(items, tbody) {
+        cancelFolderSizes();
+        const queue = items.filter(item => item.sizePending);
+        if (!queue.length) return;
+        const controller = new AbortController();
+        folderSizeJob = controller;
+        const path = document.getElementById('pathInvisible').textContent;
+        const token = document.getElementById('fp').textContent;
+        const cells = new Map(Array.from(tbody.querySelectorAll('[data-folder-size]'), cell => [cell.dataset.folderSize, cell]));
+        const current = () => !controller.signal.aborted && document.getElementById('pathInvisible').textContent === path;
+        async function worker() {
+            while (queue.length && current()) {
+                const item = queue.shift();
+                let result = null;
+                try {
+                    const query = new URLSearchParams({path: item.path, directorySize: '1'});
+                    for (let attempt = 0; attempt < 60 && current(); attempt++) {
+                        const response = await fetch('/syncPath?' + query, {signal: controller.signal, headers: {Authorization: 'Bearer ' + token}, cache: 'no-store'});
+                        if (!response.ok) throw new Error('size request failed');
+                        result = await response.json();
+                        if (result.status !== 'busy') break;
+                        await new Promise(resolve => setTimeout(resolve, 1000));
+                    }
+                } catch (error) {
+                    if (error.name === 'AbortError') return;
+                }
+                if (!current()) return;
+                item.size = result?.size || 'N/A';
+                item.sizePending = false;
+                item.sizeBytes = result?.sizeBytes ?? null;
+                const cell = cells.get(item.path);
+                if (cell?.isConnected) {
+                    cell.textContent = item.size;
+                    cell.title = result?.status === 'ready' ? '' : 'Tamanho indisponível ou limite de cálculo atingido';
+                    const gridCell = document.querySelector('[data-grid-folder-size=\"' + CSS.escape(item.path) + '\"]');
+                    if (gridCell) gridCell.textContent = item.size;
+                }
+                if (window.currentSortState.column === 'size') scheduleSizeSort();
+            }
+        }
+        await Promise.all([worker(), worker()]);
+    }
+
     function setItemsInTbody(items, tbodyId) {
         if (items && Array.isArray(items)) {
+            items = sortedFileItems(items);
             window.currentFileItems = [...items];
         }
         const iconMap = {
@@ -251,7 +300,7 @@
         if (typeof updateSelectionActions === 'function') updateSelectionActions();
         let fileList;
         try {
-            fileList = items.map(item => item.path); // Armazena os caminhos dos arquivos para navegação
+            fileList = items.filter(item => item.typeFile !== 'folder').map(item => item.path); // Armazena os caminhos dos arquivos para navegação
         } catch (error) {
             console.log('Erro ao obter itens:', error);
             return;
@@ -268,7 +317,10 @@
         items.forEach(item => {
             const ext = item.typeFile;
 
-            const iconSrc = (Object.hasOwn(iconMap, item.name) ? iconMap[item.name] : '') || (Object.hasOwn(iconMap, ext) ? iconMap[ext] : '') || 'desconhecido.png';
+            // The filesystem type takes precedence over names such as css, js or php.
+            const iconSrc = ext === 'folder' ? iconMap.folder :
+                (Object.hasOwn(iconMap, item.name) ? iconMap[item.name] : '') ||
+                (Object.hasOwn(iconMap, ext.toLowerCase()) ? iconMap[ext.toLowerCase()] : '') || 'desconhecido.png';
             let iconFile = `<img src="${
                 !(iconSrc.includes('://')) ? 'img/' : ''
 
@@ -276,6 +328,7 @@
             if (['png', 'jpg'].includes(ext)) iconFile = `<img src="img/image.png" data-fm-preview="${FMUI.html(item.path)}" width="26" alt="icon">`;
 
             const tr = document.createElement('tr');
+            tr.dataset.sortPath = item.path;
 
             const tdCheck = document.createElement('td');
             tdCheck.classList.add('text-white');
@@ -306,6 +359,7 @@
             const tdSize = document.createElement('td');
             tdSize.classList.add('text-white');
             tdSize.textContent = item.size;
+            if (item.typeFile === 'folder') tdSize.dataset.folderSize = item.path;
             tr.appendChild(tdSize);
 
 
@@ -343,6 +397,8 @@
 
             tbody.appendChild(tr);
         });
+
+        if (tbodyId === 'filesList') updateFolderSizes(items, tbody);
 
         // Verifica o modo de visualização salvo e aplica
         if (window.FMAuth) loadFilePreviews(tbody);
@@ -389,51 +445,91 @@
 
     window.currentSortState = { column: null, direction: 'asc' };
 
-    window.sortFileTable = function(column, direction = null) {
-        if (!window.currentFileItems || !Array.isArray(window.currentFileItems)) {
-            console.warn('Nenhum dado de arquivos para ordenar');
-            return;
+    const fileNameCollator = new Intl.Collator('pt-BR', {sensitivity: 'base', numeric: true});
+    function compareFileNames(a, b) {
+        return fileNameCollator.compare(a.name || '', b.name || '') ||
+            fileNameCollator.compare(a.path || '', b.path || '');
+    }
+    function exactFileSize(item) {
+        if (item.sizePending) return null;
+        if (typeof item.sizeBytes === 'string' && /^[0-9]+$/.test(item.sizeBytes)) return BigInt(item.sizeBytes);
+        if (Number.isSafeInteger(item.sizeBytes) && item.sizeBytes >= 0) return BigInt(item.sizeBytes);
+        // Compatibility with older API responses; unknown values are not zero.
+        if (item.sizeBytes === undefined && typeof item.size === 'string' && /^[0-9]/.test(item.size)) {
+            const value = window.parseSizeToBytes(item.size);
+            if (Number.isFinite(value) && value >= 0) return BigInt(Math.round(value));
         }
-        let asc;
-        if (direction !== null) {
-            asc = direction === 'asc';
-        } else {
-            if (window.currentSortState && window.currentSortState.column === column) {
-                asc = !(window.currentSortState.direction === 'asc');
-            } else {
-                asc = true;
-            }
-        }
-        window.currentSortState = { column: column, direction: asc ? 'asc' : 'desc' };
-        const sortedItems = [...window.currentFileItems].sort((a, b) => {
-            let valA, valB;
-            let compareResult = 0;
+        return null;
+    }
+    function sortedFileItems(items) {
+        const {column, direction} = window.currentSortState;
+        if (!column) return [...items];
+        const asc = direction === 'asc';
+        return [...items].sort((a, b) => {
+            let result = 0;
             if (column === 'name') {
-                valA = a.name || '';
-                valB = b.name || '';
-                compareResult = valA.localeCompare(valB, 'pt', {sensitivity: 'base'});
+                result = compareFileNames(a, b);
             } else if (column === 'size') {
-                valA = window.parseSizeToBytes(a.size);
-                valB = window.parseSizeToBytes(b.size);
-                compareResult = valA - valB;
+                const x = exactFileSize(a), y = exactFileSize(b);
+                // Pending or unavailable values always come after known sizes.
+                if (x === null || y === null) {
+                    if (x !== y) return x === null ? 1 : -1;
+                    if (a.sizePending !== b.sizePending) return a.sizePending ? -1 : 1;
+                    return compareFileNames(a, b);
+                }
+                result = x < y ? -1 : x > y ? 1 : 0;
             } else if (column === 'lastModified') {
-                valA = window.parseDateToTimestamp(a.lastModified);
-                valB = window.parseDateToTimestamp(b.lastModified);
-                compareResult = valA - valB;
+                result = window.parseDateToTimestamp(a.lastModified) - window.parseDateToTimestamp(b.lastModified);
             } else if (column === 'type') {
-                valA = (a.typeFile === 'folder' ? 'Pasta' : (a.typeFile || '').toUpperCase());
-                valB = (b.typeFile === 'folder' ? 'Pasta' : (b.typeFile || '').toUpperCase());
-                compareResult = valA.localeCompare(valB, 'pt', {sensitivity: 'base'});
+                result = fileNameCollator.compare(a.typeFile === 'folder' ? 'Pasta' : a.typeFile || '', b.typeFile === 'folder' ? 'Pasta' : b.typeFile || '');
             } else if (column === 'permissions') {
-                valA = a.permissions || '';
-                valB = b.permissions || '';
-                compareResult = valA.localeCompare(valB);
-            } else {
-                return 0;
+                result = fileNameCollator.compare(a.permissions || '', b.permissions || '');
             }
-            return asc ? compareResult : -compareResult;
+            return result ? (asc ? result : -result) : compareFileNames(a, b);
         });
-        setItemsInTbody(sortedItems, 'filesList');
+    }
+    function applyFileSort() {
+        const tbody = document.getElementById('filesList');
+        if (!tbody || !Array.isArray(window.currentFileItems)) return;
+        const sorted = sortedFileItems(window.currentFileItems);
+        const rows = new Map(Array.from(tbody.children, row => [row.dataset.sortPath, row]));
+        const grid = document.getElementById('viewGridFiles');
+        const cards = new Map(Array.from(grid?.children || [], card => [card.dataset.fullpath, card]));
+        // Move the existing nodes instead of rendering again: preserve selection,
+        // previews, filters, event listeners and the in-flight size request queue.
+        for (const [index, item] of sorted.entries()) {
+            const row = rows.get(item.path);
+            if (row) tbody.appendChild(row);
+            const card = cards.get(item.path);
+            if (card) {
+                card.dataset.rowIndex = String(index);
+                grid.appendChild(card);
+            }
+        }
+        window.currentFileItems = sorted;
+        window.fileList = sorted.filter(item => item.typeFile !== 'folder').map(item => item.path).filter(path => {
+            const ext = path.split('.').pop().toLowerCase();
+            return isImageExtension(ext) || ['mp4', 'webm', 'ogg', 'mp3', 'wav'].includes(ext);
+        });
+    }
+    let sizeSortTimer = null;
+    function scheduleSizeSort() {
+        if (sizeSortTimer !== null) return;
+        sizeSortTimer = setTimeout(() => {
+            sizeSortTimer = null;
+            if (window.currentSortState.column === 'size') applyFileSort();
+        }, 100);
+    }
+    window.sortFileTable = function(column, direction = null) {
+        const state = window.currentSortState;
+        const next = direction || (state.column === column && state.direction === 'asc' ? 'desc' : 'asc');
+        window.currentSortState = {column, direction: next};
+        document.querySelectorAll('[data-file-sort]').forEach(header => {
+            const active = header.dataset.fileSort === column;
+            header.setAttribute('aria-sort', active ? (next === 'asc' ? 'ascending' : 'descending') : 'none');
+            header.querySelector('[data-sort-indicator]').textContent = active ? (next === 'asc' ? ' ↑' : ' ↓') : '';
+        });
+        applyFileSort();
     };
 
     async function renameItem(path) {

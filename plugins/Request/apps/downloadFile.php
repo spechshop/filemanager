@@ -12,8 +12,10 @@ class downloadFile
     {
         if (!security::authorize($request, $response, __CLASS__)) return true;
 
-        $filePath = str_replace('//', '/',  $request->get['path']);
-        if (!file_exists($filePath)) {
+        $path = $request->get['path'] ?? '';
+        $owner = securityPolicy::requestToken($request);
+        $filePath = securityPolicy::path($path, $owner);
+        if (!is_file($filePath)) {
             $response->header('Content-Type', 'application/json');
             return $response->end(json_encode([
                 'success' => false,
@@ -21,11 +23,12 @@ class downloadFile
             ]));
         }
 
-        $owner = securityPolicy::requestToken($request);
         $operation = safeFiles::reader($filePath, $owner);
         $response->header('Content-Type', 'application/octet-stream');
         $response->header('Content-Disposition', "attachment; filename*=UTF-8''" . rawurlencode(basename($filePath)));
         $response->header('Content-Length', (string) $operation['size']);
+        $response->header('Cache-Control', 'private, no-store');
+        $response->header('Pragma', 'no-cache');
         try {
             while (!feof($operation['stream'])) {
                 $data = fread($operation['stream'], 262144);

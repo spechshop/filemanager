@@ -17,7 +17,7 @@ test('stored filenames render as text; clicking keeps the complete filename as d
     const dom = browser(), w = dom.window;
     try {
         const source = read('plugins/Request/modules/makeTable/preloadScripts.html');
-        w.eval(source.slice(source.indexOf('    function setItemsInTbody'), source.indexOf('    // Funções para sortable')));
+        w.eval(source.slice(source.indexOf('    function isImageExtension('), source.indexOf('    async function renameItem')));
         w.isImageExtension = () => false; w.allImagePaths = [];
         for (const payload of payloads) {
             const target = '/workspace/' + payload;

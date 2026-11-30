@@ -154,6 +154,16 @@
 
                 item.appendChild(iconWrapper);
                 item.appendChild(nameDiv);
+                const sizeCell = row.querySelector('[data-folder-size]');
+                if (sizeCell) {
+                    const sizeDiv = document.createElement('div');
+                    sizeDiv.dataset.gridFolderSize = fullPath;
+                    sizeDiv.style.fontSize = '11px';
+                    sizeDiv.style.opacity = '0.75';
+                    sizeDiv.textContent = sizeCell.textContent;
+                    item.appendChild(sizeDiv);
+                }
+
 
                 // Extrai e preserva o evento onclick original da célula de nome
                 const nameClickDiv = nameCell.querySelector('div[onclick]');

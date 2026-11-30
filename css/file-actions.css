@@ -20,3 +20,15 @@
     .document-viewer-actions button { flex: 1; }
     #openGeneralGallery { font-size: 12px; white-space: nowrap; }
 }
+
+#fileDetailsDialog { width: min(540px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 0; border: 1px solid #42506a; border-radius: 12px; background: #182232; color: #edf2fb; overflow: auto; }
+#fileDetailsDialog::backdrop { background: #050912c9; }
+#fileDetailsDialog header, #fileDetailsDialog footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; }
+#fileDetailsDialog header { border-bottom: 1px solid #38455b; }
+#fileDetailsDialog footer { border-top: 1px solid #38455b; justify-content: flex-end; }
+#fileDetailsDialog h2 { margin: 0; font-size: 18px; }
+#fileDetailsDialog dl { display: grid; grid-template-columns: minmax(100px, 35%) minmax(0, 1fr); gap: 10px 14px; margin: 0; padding: 18px; font-size: 13px; }
+#fileDetailsDialog dt { color: #9badc5; font-weight: 500; }
+#fileDetailsDialog dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
+#fileDetailsDialog button { padding: 7px 12px; border-radius: 6px; border: 1px solid #485c79; color: #edf2fb; background: #263750; min-height: 36px; }
+#fileDetailsDialog button:focus-visible { outline: 2px solid #a8c9ff; outline-offset: 2px; }

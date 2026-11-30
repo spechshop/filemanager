@@ -10,6 +10,29 @@ use Swoole\Http\Request;
 use Swoole\Http\Response;
 class syncPath
 {
+    private static array $sizeCache = [];
+    private static array $sizeActive = [];
+
+    private static function sizeResult(string $path, string $owner): array
+    {
+        $key = hash('sha256', $owner . "\0" . $path);
+        $now = microtime(true);
+        $cached = self::$sizeCache[$key] ?? null;
+        if ($cached && $cached['expires'] > $now &&
+            $cached['stamp'] === safeFiles::directoryIdentity($path, $owner)) return $cached['result'];
+        if (isset(self::$sizeActive[$key]) || count(self::$sizeActive) >= 2) return ['status' => 'busy'];
+        self::$sizeActive[$key] = true;
+        try {
+            $scan = safeFiles::directorySize($path, $owner);
+            $bytes = $scan['size'] ?? null;
+            $stamp = $scan['stamp'];
+            $result = ['sizeBytes' => $bytes === null ? null : (string) $bytes, 'size' => $bytes === null ? 'N/A' : utilsFunction::formatBytes($bytes), 'status' => $bytes === null ? 'unavailable' : 'ready'];
+            if (count(self::$sizeCache) >= 2048) array_shift(self::$sizeCache);
+            self::$sizeCache[$key] = ['expires' => microtime(true) + ($bytes === null ? 10 : 30), 'stamp' => $stamp, 'result' => $result];
+            return $result;
+        } finally { unset(self::$sizeActive[$key]); }
+    }
+
     public static function api(Request $request, Response $response) {
         if (!security::authorize($request, $response, __CLASS__)) return true;
         $pathf = $request->post['path'] ?? $request->get['path'] ?? securityPolicy::initialPath(securityPolicy::requestToken($request));
@@ -20,6 +43,13 @@ class syncPath
         }
 
         $owner = securityPolicy::requestToken($request);
+        if (($request->get['directorySize'] ?? '') === '1') {
+            $response->header('Content-Type', 'application/json');
+            $response->header('Cache-Control', 'no-store');
+            try { $result = self::sizeResult($pathf, $owner); }
+            catch (\Throwable $error) { $result = ['size' => 'N/A', 'status' => 'unavailable']; }
+            return $response->end(json_encode(['success' => true] + $result));
+        }
         if (($request->get['media'] ?? '') === 'recursive') {
             if (($request->get['stream'] ?? '') === '1') {
                 $response->header('Content-Type', 'application/x-ndjson; charset=utf-8');
@@ -40,7 +70,7 @@ class syncPath
                 + self::mediaFiles($pathf, $owner), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
         }
         $dataEached = [];
-        foreach (safeFiles::listing($pathf, $owner, false, true) as $entry) {
+        foreach (safeFiles::listing($pathf, $owner, false, false) as $entry) {
             $file = $entry['path'];
             $type = $entry['directory'] ? 'folder' : pathinfo($file, PATHINFO_EXTENSION);
             $dataEached[] = [
@@ -48,7 +78,9 @@ class syncPath
                 'isImage' => utilsFunction::isMediaFile($file),
                 'isMedia' => utilsFunction::isMovie(pathinfo($file, PATHINFO_EXTENSION)),
                 'type' => $type, 'typeFile' => $type,
-                'size' => $entry['size'] === null ? 'N/A' : utilsFunction::formatBytes($entry['size']),
+                'size' => $entry['directory'] ? 'Calculando…' : ($entry['size'] === null ? 'N/A' : utilsFunction::formatBytes($entry['size'])),
+                'sizePending' => $entry['directory'],
+                'sizeBytes' => $entry['directory'] || $entry['size'] === null ? null : (string) $entry['size'],
                 'lastModified' => date('d/m/Y H:i:s', (int) $entry['mtime']),
                 'lastAccessed' => date('Y-m-d H:i:s', (int) $entry['atime']),
                 'created' => date('Y-m-d H:i:s', (int) $entry['ctime']),

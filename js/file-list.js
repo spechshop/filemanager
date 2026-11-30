@@ -7,6 +7,7 @@
 
     function loading(path) {
         root.FMFileActions?.closeMenu();
+        root.cancelFolderSizes?.();
         const panel = document.getElementById('fileListPanel');
         if (!panel) return;
         panel.dataset.state = 'loading';
@@ -53,11 +54,11 @@
                 if (!current()) return;
                 if (!data.success || !Array.isArray(data.information)) throw new Error('Invalid directory response');
 
-                root.setItemsInTbody(data.information, 'filesList');
                 const canonicalPath = typeof data.currentPath === 'string' ? data.currentPath : path;
                 renderedPath = canonicalPath;
                 if (pathElement.textContent !== canonicalPath) pathElement.textContent = canonicalPath;
                 localStorage.setItem('pathInvisible', canonicalPath);
+                root.setItemsInTbody(data.information, 'filesList');
                 root.FMUI.breadcrumbs(document.getElementById('visualPath'), canonicalPath, root.setPath);
                 root.adjustPath();
                 panel.dataset.state = 'ready';

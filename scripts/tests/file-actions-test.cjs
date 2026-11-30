@@ -8,7 +8,7 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function browser() {
-    const dom = new JSDOM('<div id="fp">fixture-owner</div><table id="tableListFiles"><tbody id="filesList"></tbody></table><div id="viewGridFiles"></div>', {url: 'http://localhost', runScripts: 'dangerously'});
+    const dom = new JSDOM('<div id="fp">fixture-owner</div><div id="pathInvisible">/</div><table id="tableListFiles"><tbody id="filesList"></tbody></table><div id="viewGridFiles"></div>', {url: 'http://localhost', runScripts: 'dangerously'});
     const w = dom.window, calls = [], requests = [];
     w.eval(read('js/security-ui.js'));
     w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
@@ -20,7 +20,7 @@ function browser() {
     w.eval(read('js/file-actions.js'));
     const source = read('plugins/Request/modules/makeTable/preloadScripts.html');
     w.allImagePaths = []; w.isImageExtension = () => false;
-    w.eval(source.slice(source.indexOf('    function setItemsInTbody('), source.indexOf('    // Funções para sortable')));
+    w.eval(source.slice(source.indexOf('    function isImageExtension('), source.indexOf('    async function renameItem')));
     return {dom, w, calls, requests};
 }
 function list(w, path, typeFile) {

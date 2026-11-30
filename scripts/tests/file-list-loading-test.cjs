@@ -25,7 +25,7 @@ function browser(mode = 'table') {
     w.eval(read('js/file-list.js'));
     const source = read('plugins/Request/modules/makeTable/preloadScripts.html');
     w.allImagePaths = [];
-    w.eval(source.slice(source.indexOf('    function isImageExtension('), source.indexOf('    // Funções para sortable')));
+    w.eval(source.slice(source.indexOf('    function isImageExtension('), source.indexOf('    async function renameItem')));
     w.eval(source.slice(source.indexOf('    function setPath('), source.indexOf('    async function showCompressFile(')));
     const toggles = read('plugins/Request/modules/utils/toglleAllItens.html');
     w.eval(toggles.slice(toggles.indexOf('    function adjustPath('), toggles.indexOf("    document.addEventListener('DOMContentLoaded'")));

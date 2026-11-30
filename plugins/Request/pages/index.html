@@ -499,11 +499,11 @@ max-height: calc(-2px + 57vh);"></div>
                         <th style="width: 30px;"><input type="checkbox" class="form-check-input"
                                                         onclick="toglleAllItens()">
                         </th>
-                        <th style="cursor: pointer;" onclick="window.sortFileTable('name')" title="Clique para ordenar por Nome">Nome</th>
-                        <th style="cursor: pointer;" onclick="window.sortFileTable('size')" title="Clique para ordenar por Tamanho">Tamanho</th>
-                        <th style="cursor: pointer;" onclick="window.sortFileTable('lastModified')" title="Clique para ordenar por Modificado">Modificado</th>
-                        <th style="cursor: pointer;" onclick="window.sortFileTable('type')" title="Clique para ordenar por Tipo">Tipo</th>
-                        <th style="cursor: pointer;" onclick="window.sortFileTable('permissions')" title="Clique para ordenar por Permissão">Permissão</th>
+                        <th style="cursor: pointer;" data-file-sort="name" aria-sort="none" onclick="window.sortFileTable('name')" title="Clique para ordenar por Nome">Nome<span data-sort-indicator aria-hidden="true"></span></th>
+                        <th style="cursor: pointer;" data-file-sort="size" aria-sort="none" onclick="window.sortFileTable('size')" title="Clique para ordenar por Tamanho">Tamanho<span data-sort-indicator aria-hidden="true"></span></th>
+                        <th style="cursor: pointer;" data-file-sort="lastModified" aria-sort="none" onclick="window.sortFileTable('lastModified')" title="Clique para ordenar por Modificado">Modificado<span data-sort-indicator aria-hidden="true"></span></th>
+                        <th style="cursor: pointer;" data-file-sort="type" aria-sort="none" onclick="window.sortFileTable('type')" title="Clique para ordenar por Tipo">Tipo<span data-sort-indicator aria-hidden="true"></span></th>
+                        <th style="cursor: pointer;" data-file-sort="permissions" aria-sort="none" onclick="window.sortFileTable('permissions')" title="Clique para ordenar por Permissão">Permissão<span data-sort-indicator aria-hidden="true"></span></th>
                         <th>Ações</th>
                     </tr>
                     </thead>

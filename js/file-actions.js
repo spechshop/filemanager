@@ -69,6 +69,7 @@
             add('Editar arquivo', () => root.showEditor(item.typeFile, path));
             add('Baixar arquivo', () => root.downloadFile(path));
         }
+        add('Detalhes', () => details(item));
         add('Copiar caminho', () => copyPath(path));
         add('Copiar caminho da pasta pai', () => copyPath(parentPath(path)));
         add('Renomear', () => root.renameItem(path));
@@ -101,6 +102,67 @@
     document.addEventListener('pointerdown', event => { if (menu && !menu.contains(event.target)) closeMenu(); });
     document.addEventListener('scroll', event => { if (menu && !menu.contains(event.target)) closeMenu(); }, true);
     root.addEventListener('resize', () => closeMenu());
+
+    function details(item) {
+        closeMenu();
+        document.getElementById('fileDetailsDialog')?.close();
+        const focus = document.activeElement;
+        const dialog = document.createElement('dialog');
+        dialog.id = 'fileDetailsDialog';
+        dialog.setAttribute('aria-labelledby', 'fileDetailsTitle');
+        const header = document.createElement('header');
+        const title = document.createElement('h2');
+        title.id = 'fileDetailsTitle';
+        title.textContent = 'Detalhes';
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.textContent = 'Fechar';
+        close.onclick = () => dialog.close();
+        header.append(title, close);
+        const list = document.createElement('dl');
+        function field(label, value) {
+            const dt = document.createElement('dt'), dd = document.createElement('dd');
+            dt.textContent = label;
+            dd.textContent = value ?? 'N/A';
+            list.append(dt, dd);
+            return dd;
+        }
+        const folder = item.typeFile === 'folder';
+        field('Nome', item.path.split('/').pop() || '/');
+        field('Tipo', folder ? 'Pasta' : (item.typeFile || 'Arquivo').toUpperCase());
+        field('Caminho completo', item.path);
+        const size = field('Tamanho', item.size);
+        size.setAttribute('aria-live', 'polite');
+        const bytes = field('Bytes', 'N/A');
+        field('Permissões', item.permissions);
+        field('Última modificação', item.lastModified);
+        field('Último acesso', item.lastAccessed);
+        field('Alteração de metadados (ctime)', item.created);
+        const footer = document.createElement('footer');
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.textContent = 'Copiar caminho';
+        copy.onclick = () => copyPath(item.path);
+        footer.append(copy);
+        dialog.append(header, list, footer);
+        function refresh() {
+            const current = root.currentFileItems?.find(candidate => candidate.path === item.path) || item;
+            const display = current.sizePending ? 'Calculando…' : (current.size || 'N/A');
+            const exact = current.sizeBytes == null ? (current.sizePending ? 'Calculando…' : 'N/A') : String(current.sizeBytes);
+            if (size.textContent !== display) size.textContent = display;
+            if (bytes.textContent !== exact) bytes.textContent = exact;
+        }
+        refresh();
+        const timer = setInterval(refresh, 250);
+        dialog.addEventListener('close', () => {
+            clearInterval(timer);
+            dialog.remove();
+            if (focus?.isConnected) focus.focus({preventScroll: true});
+        }, {once: true});
+        document.body.append(dialog);
+        dialog.showModal();
+        close.focus();
+    }
 
     function createViewer() {
         viewer = document.createElement('dialog');
@@ -196,5 +258,5 @@
         }
     }
 
-    root.FMFileActions = {preview, copyPath, closeMenu};
+    root.FMFileActions = {preview, copyPath, closeMenu, details};
 })(window);
