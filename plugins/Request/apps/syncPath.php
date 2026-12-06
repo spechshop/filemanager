@@ -78,7 +78,7 @@ class syncPath
                 'isImage' => utilsFunction::isMediaFile($file),
                 'isMedia' => utilsFunction::isMovie(pathinfo($file, PATHINFO_EXTENSION)),
                 'type' => $type, 'typeFile' => $type,
-                'size' => $entry['directory'] ? 'Calculando…' : ($entry['size'] === null ? 'N/A' : utilsFunction::formatBytes($entry['size'])),
+                'size' => $entry['directory'] ? 'Sob demanda' : ($entry['size'] === null ? 'N/A' : utilsFunction::formatBytes($entry['size'])),
                 'sizePending' => $entry['directory'],
                 'sizeBytes' => $entry['directory'] || $entry['size'] === null ? null : (string) $entry['size'],
                 'lastModified' => date('d/m/Y H:i:s', (int) $entry['mtime']),

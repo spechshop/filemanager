@@ -145,17 +145,16 @@
         copy.onclick = () => copyPath(item.path);
         footer.append(copy);
         dialog.append(header, list, footer);
-        function refresh() {
-            const current = root.currentFileItems?.find(candidate => candidate.path === item.path) || item;
-            const display = current.sizePending ? 'Calculando…' : (current.size || 'N/A');
-            const exact = current.sizeBytes == null ? (current.sizePending ? 'Calculando…' : 'N/A') : String(current.sizeBytes);
-            if (size.textContent !== display) size.textContent = display;
-            if (bytes.textContent !== exact) bytes.textContent = exact;
+        if (folder && item.sizePending) {
+            size.textContent = bytes.textContent = 'Calculando…';
+            root.requestFolderSize(item).then(() => {
+                size.textContent = item.size;
+                bytes.textContent = item.sizeBytes ?? 'N/A';
+            });
+        } else {
+            bytes.textContent = item.sizeBytes ?? 'N/A';
         }
-        refresh();
-        const timer = setInterval(refresh, 250);
         dialog.addEventListener('close', () => {
-            clearInterval(timer);
             dialog.remove();
             if (focus?.isConnected) focus.focus({preventScroll: true});
         }, {once: true});

@@ -25,6 +25,8 @@ class How(ctypes.Structure):
 
 
 _openat2_available = True
+_machine = os.uname().machine
+_syscall = ctypes.CDLL(None, use_errno=True).syscall
 
 
 def openat_compat(fd, name, flags, mode=0, resolve=BENEATH | NO_MAGICLINKS):
@@ -59,13 +61,12 @@ def openat_compat(fd, name, flags, mode=0, resolve=BENEATH | NO_MAGICLINKS):
 def openat2(fd, name, flags, mode=0, resolve=BENEATH | NO_MAGICLINKS):
     global _openat2_available
     # SYS_openat2 is 437 on the supported x86_64/aarch64 Linux deployments.
-    if os.uname().machine not in ('x86_64', 'aarch64'):
+    if _machine not in ('x86_64', 'aarch64'):
         raise PermissionError('unsupported secure filesystem architecture')
     if not _openat2_available:
         return openat_compat(fd, name, flags, mode, resolve)
-    libc = ctypes.CDLL(None, use_errno=True)
     how = How(flags | os.O_CLOEXEC, mode, resolve)
-    result = libc.syscall(437, fd, os.fsencode(name), ctypes.byref(how), ctypes.sizeof(how))
+    result = _syscall(437, fd, os.fsencode(name), ctypes.byref(how), ctypes.sizeof(how))
     if result < 0:
         code = ctypes.get_errno()
         if code == errno.ENOSYS:

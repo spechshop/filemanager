@@ -77,22 +77,12 @@ if (!getenv('FILEMANAGER_BRIDGE_SECRET') && !is_file($secretFile)) {
 }
 if (strlen(\plugins\Request\securityPolicy::bridgeSecret()) < 32) throw new RuntimeException('Invalid bridge secret');
 $host = trim((string) cache::global()['interface']['host'], '[]');
-$port = cache::global()['interface']['port'];
-\co\run(function () use (&$port, $host) {
-    $free = portAlive($port, $host);
-    if ($free) {
-        $ipv6 = (bool) filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6);
-        $sock = new \Swoole\Coroutine\Socket($ipv6 ? AF_INET6 : AF_INET, SOCK_STREAM, SOL_TCP);
-        $sock->bind($ipv6 ? '::' : '0.0.0.0', 0);
-        $s = (array) $sock->getsockname();
-        cacheLibSpech::subDefine('interface', 'port', $s['port']);
-        $port = cache::global()['interface']['port'];
-        $sock->close();
-        \libspech\Cli\cli::pcl("Porta {$port} disponível", 'bold_green');
-    }
-});
+$configuredPort = (int) cache::global()['interface']['port'];
 try {
-    $server = \plugins\Start\server::create($host, $port);
+    // Port zero lets Swoole keep the socket that receives the alternative port.
+    $useFallback = $configuredPort > 0 && portAlive($configuredPort, $host);
+    $server = \plugins\Start\server::create($host, $useFallback ? 0 : $configuredPort);
+    cacheLibSpech::subDefine('interface', 'port', $server->port);
 } catch (Throwable $e) {
     echo "❌ Erro ao iniciar o servidor: {$e->getMessage()}\n";
     sleep(1);
@@ -374,7 +364,12 @@ $server->set($serverSettings);
 $server->on('open', '\plugins\server::open');
 $server->on('message', '\plugins\server::message');
 $server->on('close', '\plugins\server::close');
-$server->on('Start', '\plugins\Start\server::start');
+$server->on('Start', static function (\Swoole\Http\Server $server) use ($useFallback, $configuredPort, $host): void {
+    if ($useFallback) {
+        \plugins\Request\fileManagerConfig::persistFallbackPort($host, $configuredPort, $server->port);
+    }
+    \plugins\Start\server::start($server);
+});
 $server->on('BeforeShutdown', '\plugins\Start\server::stop');
 $server->on('WorkerExit', '\plugins\server::stopWorker');
 $server->on('Request', '\plugins\Request\server::request');

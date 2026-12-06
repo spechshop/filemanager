@@ -136,3 +136,31 @@ test('server-corrected paths do not reload the listing and special path characte
         assert.equal(el('fileListPanel').dataset.state, 'ready');
     } finally { dom.window.close(); }
 });
+
+test('browsing folders leaves recursive sizes idle and explicit size requests are shared', async () => {
+    const {dom, w, requests} = browser();
+    try {
+        const folders = ['a', 'b'].map(name => ({name, path: '/old/' + name,
+            typeFile: 'folder', size: 'Sob demanda', sizePending: true, sizeBytes: null}));
+        w.setItemsInTbody(folders, 'filesList');
+        await tick();
+        assert.equal(requests.length, 0);
+
+        const first = w.requestFolderSize(folders[0]);
+        assert.equal(w.requestFolderSize(folders[0]), first);
+        w.sortFileTable('size');
+        await tick();
+        assert.equal(requests.length, 1);
+        assert.equal(new URL(requests[0].url, 'http://localhost').searchParams.get('path'), '/old/a');
+        requests[0].resolve({ok: true, json: async () => ({status: 'ready', sizeBytes: '12', size: '12 B'})});
+        await first;
+        assert.equal(w.document.querySelector('[data-folder-size="/old/a"]').textContent, '12 B');
+        await tick();
+        assert.equal(requests.length, 2);
+        w.cancelFolderSizes();
+        assert.ok(requests[1].signal.aborted);
+        requests[1].resolve({ok: true, json: async () => ({status: 'ready', size: 'stale'})});
+        await tick();
+        assert.equal(folders[1].size, 'Sob demanda');
+    } finally { dom.window.close(); }
+});

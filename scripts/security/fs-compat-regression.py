@@ -30,8 +30,8 @@ class DispatchTests(unittest.TestCase):
                     ctypes.set_errno(errno.ENOSYS)
                     return -1
                 broker._openat2_available = True
-                with patch.object(broker.ctypes, 'CDLL') as library:
-                    library.return_value.syscall.side_effect = unsupported
+                with patch.object(broker, '_syscall') as syscall:
+                    syscall.side_effect = unsupported
                     fd = broker.openat2(root, 'proof', os.O_RDONLY)
                     try: self.assertEqual(os.read(fd, 4), b'safe')
                     finally: os.close(fd)
@@ -47,11 +47,11 @@ class DispatchTests(unittest.TestCase):
 
     def test_permission_errors_do_not_trigger_fallback(self):
         broker._openat2_available = True
-        with patch.object(broker.ctypes, 'CDLL') as library:
+        with patch.object(broker, '_syscall') as syscall:
             def denied(*args):
                 ctypes.set_errno(errno.EACCES)
                 return -1
-            library.return_value.syscall.side_effect = denied
+            syscall.side_effect = denied
             with patch.object(broker, 'openat_compat') as fallback:
                 with self.assertRaises(PermissionError):
                     broker.openat2(-1, 'proof', os.O_RDONLY)

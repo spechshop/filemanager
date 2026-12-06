@@ -109,23 +109,26 @@ class StartupTest(unittest.TestCase):
         self.config['allowObservable'] = []  # restart is explicit in these tests
         (self.root / 'plugins/configInterface.json').write_text(json.dumps(self.config))
 
-    def start(self):
-        self.save_config()
+    def start(self, write_config=True, expect_fallback=False):
+        if write_config:
+            self.save_config()
         self.child = subprocess.Popen([PHP, 'server.php'], cwd=self.root, env=self.env,
             stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
-        return self.ready()
+        return self.ready(expect_fallback=expect_fallback)
 
-    def ready(self, previous=None):
+    def ready(self, previous=None, expect_fallback=False):
         address = self.root / '.runtime/server-address'
         def check():
             self.assertIsNone(self.child.poll(), self.output())
             if not address.exists():
                 return False
-            pid = int(address.read_text().split()[0])
+            pid, port = map(int, address.read_text().split()[:2])
+            if not expect_fallback:
+                self.assertEqual(port, self.ports[0])
             if pid == previous:
                 return False
             try:
-                with self.http.open(f'https://{self.http_host}:{self.ports[0]}/', timeout=0.5) as response:
+                with self.http.open(f'https://{self.http_host}:{port}/', timeout=0.5) as response:
                     return pid if response.status == 200 and b'<html' in response.read().lower() else False
             except (OSError, urllib.error.URLError):
                 return False
@@ -181,6 +184,24 @@ ws.on('close', () => process.exit(0));
         self.assertNotIn('Fatal error', self.output())
         self.assertNotIn('API must be called', self.output())
         self.assertNotIn('WARNING', self.output())
+
+    def test_occupied_port_is_saved_and_reused_after_restart(self):
+        self.config['fileManager']['services'] = dict.fromkeys(['pty', 'lsp', 'gpt', 'codex'], False)
+        config_file = Path(self.env['FILEMANAGER_CONFIG_FILE'])
+        address = self.root / '.runtime/server-address'
+        with socket.socket() as blocker:
+            blocker.bind(('127.0.0.1', self.ports[0]))
+            blocker.listen()
+            self.start(expect_fallback=True)
+            selected = int(address.read_text().split()[1])
+            self.assertNotIn(selected, (0, self.ports[0]))
+            self.assertEqual(json.loads(config_file.read_text()), {**self.config, 'port': selected})
+            self.stop()
+        # The original port is now free. A fresh supervisor must read the saved port.
+        self.ports[0] = selected
+        self.start(write_config=False)
+        self.assertEqual(int(address.read_text().split()[1]), selected)
+        self.stop()
 
     def test_kernel54_lists_after_authentication(self):
         self.config['fileManager']['services'] = dict.fromkeys(['pty', 'lsp', 'gpt', 'codex'], False)

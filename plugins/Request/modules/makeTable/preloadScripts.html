@@ -184,52 +184,55 @@
         return imageExtensions.includes(extension.toLowerCase());
     }
 
-    let folderSizeJob = null;
+    let sizeController = new AbortController();
+    let sizeQueue = Promise.resolve();
+    let sizeRequests = new WeakMap();
+    const sizeCells = new WeakMap();
+
     function cancelFolderSizes() {
-        folderSizeJob?.abort();
-        folderSizeJob = null;
+        sizeController.abort();
+        sizeController = new AbortController();
+        sizeQueue = Promise.resolve();
+        sizeRequests = new WeakMap();
     }
-    async function updateFolderSizes(items, tbody) {
-        cancelFolderSizes();
-        const queue = items.filter(item => item.sizePending);
-        if (!queue.length) return;
-        const controller = new AbortController();
-        folderSizeJob = controller;
-        const path = document.getElementById('pathInvisible').textContent;
-        const token = document.getElementById('fp').textContent;
-        const cells = new Map(Array.from(tbody.querySelectorAll('[data-folder-size]'), cell => [cell.dataset.folderSize, cell]));
-        const current = () => !controller.signal.aborted && document.getElementById('pathInvisible').textContent === path;
-        async function worker() {
-            while (queue.length && current()) {
-                const item = queue.shift();
-                let result = null;
-                try {
-                    const query = new URLSearchParams({path: item.path, directorySize: '1'});
-                    for (let attempt = 0; attempt < 60 && current(); attempt++) {
-                        const response = await fetch('/syncPath?' + query, {signal: controller.signal, headers: {Authorization: 'Bearer ' + token}, cache: 'no-store'});
-                        if (!response.ok) throw new Error('size request failed');
-                        result = await response.json();
-                        if (result.status !== 'busy') break;
-                        await new Promise(resolve => setTimeout(resolve, 1000));
-                    }
-                } catch (error) {
-                    if (error.name === 'AbortError') return;
-                }
-                if (!current()) return;
-                item.size = result?.size || 'N/A';
-                item.sizePending = false;
-                item.sizeBytes = result?.sizeBytes ?? null;
-                const cell = cells.get(item.path);
-                if (cell?.isConnected) {
-                    cell.textContent = item.size;
-                    cell.title = result?.status === 'ready' ? '' : 'Tamanho indisponível ou limite de cálculo atingido';
-                    const gridCell = document.querySelector('[data-grid-folder-size=\"' + CSS.escape(item.path) + '\"]');
-                    if (gridCell) gridCell.textContent = item.size;
-                }
-                if (window.currentSortState.column === 'size') scheduleSizeSort();
+
+    function requestFolderSize(item) {
+        if (!item.sizePending) return Promise.resolve();
+        const pending = sizeRequests;
+        if (pending.has(item)) return pending.get(item);
+        const {signal} = sizeController;
+        const task = sizeQueue.then(async () => {
+            if (signal.aborted) return;
+            const query = new URLSearchParams({path: item.path, directorySize: '1'});
+            const token = document.getElementById('fp').textContent;
+            const cell = sizeCells.get(item);
+            try {
+                const response = await fetch('/syncPath?' + query, {signal, headers: {Authorization: 'Bearer ' + token}, cache: 'no-store'});
+                if (!response.ok) throw new Error('size request failed');
+                const result = await response.json();
+                if (signal.aborted) return;
+                item.size = result.status === 'busy' ? 'Ocupado' : (result.size || 'N/A');
+                item.sizePending = result.status === 'busy';
+                item.sizeBytes = result.sizeBytes ?? null;
+            } catch (error) {
+                if (signal.aborted) return;
+                item.size = 'Indisponível';
             }
+            if (cell?.isConnected) cell.textContent = item.size;
+            const grid = document.getElementById('viewGridFiles');
+            const gridCell = grid?.childElementCount && grid.querySelector('[data-grid-folder-size="' + CSS.escape(item.path) + '"]');
+            if (gridCell) gridCell.textContent = item.size;
+            if (window.currentSortState.column === 'size') scheduleSizeSort();
+        }).finally(() => pending.delete(item));
+        sizeQueue = task.catch(() => {});
+        pending.set(item, task);
+        return task;
+    }
+
+    function requestSortedFolderSizes() {
+        for (const item of window.currentFileItems || []) {
+            if (item.sizePending) requestFolderSize(item);
         }
-        await Promise.all([worker(), worker()]);
     }
 
     function setItemsInTbody(items, tbodyId) {
@@ -359,7 +362,10 @@
             const tdSize = document.createElement('td');
             tdSize.classList.add('text-white');
             tdSize.textContent = item.size;
-            if (item.typeFile === 'folder') tdSize.dataset.folderSize = item.path;
+            if (item.typeFile === 'folder') {
+                tdSize.dataset.folderSize = item.path;
+                sizeCells.set(item, tdSize);
+            }
             tr.appendChild(tdSize);
 
 
@@ -398,7 +404,7 @@
             tbody.appendChild(tr);
         });
 
-        if (tbodyId === 'filesList') updateFolderSizes(items, tbody);
+        if (tbodyId === 'filesList' && window.currentSortState.column === 'size') requestSortedFolderSizes();
 
         // Verifica o modo de visualização salvo e aplica
         if (window.FMAuth) loadFilePreviews(tbody);
@@ -523,6 +529,7 @@
     window.sortFileTable = function(column, direction = null) {
         const state = window.currentSortState;
         const next = direction || (state.column === column && state.direction === 'asc' ? 'desc' : 'asc');
+        if (state.column === 'size' && column !== 'size') cancelFolderSizes();
         window.currentSortState = {column, direction: next};
         document.querySelectorAll('[data-file-sort]').forEach(header => {
             const active = header.dataset.fileSort === column;
@@ -530,6 +537,7 @@
             header.querySelector('[data-sort-indicator]').textContent = active ? (next === 'asc' ? ' ↑' : ' ↓') : '';
         });
         applyFileSort();
+        if (column === 'size') requestSortedFolderSizes();
     };
 
     async function renameItem(path) {

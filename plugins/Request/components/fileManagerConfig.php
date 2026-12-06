@@ -85,6 +85,21 @@ class fileManagerConfig
         }
     }
 
+    public static function persistFallbackPort(string $host, int $previous, int $bound): void
+    {
+        try {
+            self::update(static function (array $config) use ($host, $previous, $bound): array {
+                if ((int) $config['port'] !== $previous || trim($config['host'], '[]') !== $host) {
+                    throw new \RuntimeException('O endereço configurado mudou durante a inicialização.');
+                }
+                $config['port'] = $bound;
+                return $config;
+            });
+        } catch (\RuntimeException $error) {
+            error_log("[filemanager] Porta {$bound} em uso. Falha ao persistir a porta: " . $error->getMessage());
+        }
+    }
+
     public static function serviceEnabled(array $config, string $service): bool
     {
         $defaults = ['pty' => true, 'lsp' => true, 'gpt' => false, 'codex' => false];
