@@ -201,6 +201,7 @@ ws.on('close', () => process.exit(0));
         self.ports[0] = selected
         self.start(write_config=False)
         self.assertEqual(int(address.read_text().split()[1]), selected)
+        self.assertEqual(json.loads(config_file.read_text()), {**self.config, 'port': selected})
         self.stop()
 
     def test_kernel54_lists_after_authentication(self):
