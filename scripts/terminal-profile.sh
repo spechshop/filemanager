@@ -55,7 +55,5 @@ else
     # shellcheck disable=SC2178,SC2128
     # A newline separates complete commands without doubling a trailing ';'
     # or swallowing our hook after an account's inline comment.
-    PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND
-fi
-\n'}filemanager_refresh_commands"
+    PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}filemanager_refresh_commands"
 fi
