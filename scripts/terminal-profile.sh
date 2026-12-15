@@ -53,5 +53,9 @@ if declare -p PROMPT_COMMAND 2>/dev/null | /bin/grep -q 'declare -a'; then
 else
     # PROMPT_COMMAND supports both array and scalar forms; this branch is scalar.
     # shellcheck disable=SC2178,SC2128
-    PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND; }filemanager_refresh_commands"
+    # A newline separates complete commands without doubling a trailing ';'
+    # or swallowing our hook after an account's inline comment.
+    PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND
+fi
+\n'}filemanager_refresh_commands"
 fi
