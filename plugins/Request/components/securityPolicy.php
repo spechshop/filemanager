@@ -344,6 +344,7 @@ final class securityPolicy
                 if (!is_array($data['files'])) throw new \DomainException('files');
                 foreach ($data['files'] as $file) {
                     if (in_array($route, ['deleteMultipleFiles', 'trash'], true)) { self::entryPath($file, $token); if (!is_link($file)) self::tree($file, $token); }
+                    elseif ($route === 'compressMultipleFiles') self::path($file, $token, false); // Secure broker validates the complete archive before publishing.
                     else self::tree(self::path($file, $token, false), $token);
                 }
             }
@@ -357,7 +358,7 @@ final class securityPolicy
             if (!is_array($files)) throw new \DomainException('files');
             foreach ($files as $file) self::entryPath($file, $token);
         }
-        if (in_array($route, ['deleteFile', 'cutCopy', 'compressMultipleFiles'], true) && isset($data['path']) && !($route === 'deleteFile' && is_link($data['path']))) self::tree(self::path($data['path'], $token), $token);
+        if (in_array($route, ['deleteFile', 'cutCopy'], true) && isset($data['path']) && !($route === 'deleteFile' && is_link($data['path']))) self::tree(self::path($data['path'], $token), $token);
         if ($route === 'uploadFile') {
             $target = self::path($data['path'] ?? '', $token);
             self::uploadLayout($request->files['files'] ?? [], $request->post ?? [], $target, $token);
@@ -443,3 +444,4 @@ final class securityPolicy
         error_log(json_encode(['event' => $event, 'channel' => $channel, 'time' => time()]));
     }
 }
+

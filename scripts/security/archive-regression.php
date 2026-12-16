@@ -54,8 +54,18 @@ try {
     check(file_get_contents($tmp . '/files/valid-output/nested/valid.txt') === 'OK', 'authorized ZIP extraction preserved');
     safeFiles::compress([$tmp . '/files/valid-output'], $tmp . '/files/generated.zip', $token);
     $generated = new ZipArchive(); $generated->open($tmp . '/files/generated.zip');
-    check($generated->getFromName('valid-output/nested/valid.txt') === 'OK', 'authorized directory compression preserved through private snapshots');
+    check($generated->getFromName('valid-output/nested/valid.txt') === 'OK', 'authorized directory compression preserved through confined descriptors');
     $generated->close();
+    // A ZIP round trip must no longer depend on the private snapshot
+    // filesystem: this pathname deliberately names a regular file.
+    $notDirectory = $tmp . '/unavailable-snapshot-directory';
+    file_put_contents($notDirectory, 'fixture');
+    putenv('FILEMANAGER_TEMP_DIR=' . $notDirectory);
+    $fast = $tmp . '/files/fast.zip';
+    safeFiles::compress([$tmp . '/files/valid-output'], $fast, $token);
+    safeFiles::extract($fast, $tmp . '/files/fast-output', $token);
+    check(file_get_contents($tmp . '/files/fast-output/valid-output/nested/valid.txt') === 'OK', 'ZIP compression and extraction do not require snapshot storage');
+    putenv('FILEMANAGER_TEMP_DIR=' . $tmp . '/private');
     $tar = new PharData($tmp . '/files/valid.tar'); $tar->addFromString('nested/valid.txt', 'TAR-OK'); unset($tar);
     safeFiles::extract($tmp . '/files/valid.tar', $tmp . '/files/tar-output', $token);
     check(file_get_contents($tmp . '/files/tar-output/nested/valid.txt') === 'TAR-OK', 'authorized TAR extraction preserved');
@@ -86,3 +96,4 @@ try {
     $clean = function($path) use (&$clean) { if (is_link($path) || !is_dir($path)) { unlink($path); return; } foreach (scandir($path) as $name) if ($name !== '.' && $name !== '..') $clean($path . '/' . $name); rmdir($path); }; $clean($tmp);
 }
 echo "$count assertions, $fail failures\n"; exit($fail ? 1 : 0);
+

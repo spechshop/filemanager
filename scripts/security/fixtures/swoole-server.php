@@ -4,7 +4,7 @@ declare(strict_types=1);
 if (!extension_loaded('swoole')) { fwrite(STDERR, "REQUIRED: Swoole; no test executed\n"); exit(1); }
 $source = dirname(__DIR__, 3);
 foreach (['Request/components/appController.php', 'Request/components/securityPolicy.php', 'Request/components/security.php', 'Request/components/safeFiles.php', 'Request/components/checkRoute.php', 'Request/views/controller.php', 'Request/views/loadRouter.php', 'Request/router/server.php', 'Start/server/cache.php', 'Database/call/call.php', 'Extension/plugins/utilsFunction.php', 'OpenConnection/websocket/OpenConnection.php', 'Message/server/server.php'] as $file) require $source . '/plugins/' . $file;
-foreach (['checkToken', 'accessTicket', 'deleteFile', 'downloadFile', 'uploadFile', 'newFile', 'freeRam', 'chat4o', 'treeDetails', 'syncPath', 'searchInFile'] as $name) require $source . '/plugins/Request/apps/' . $name . '.php';
+foreach (['checkToken', 'accessTicket', 'deleteFile', 'downloadFile', 'uploadFile', 'newFile', 'freeRam', 'chat4o', 'treeDetails', 'syncPath', 'searchInFile', 'compressMultipleFiles', 'decompressFile'] as $name) require $source . '/plugins/Request/apps/' . $name . '.php';
 foreach (['privateJson', 'tunnelManager', 'tunnelBinaryCache', 'tunnelDirect', 'fileManagerTunnelAgent'] as $name) require $source . '/plugins/Request/components/' . $name . '.php';
 require $source . '/plugins/Request/apps/fileManagerSettings.php';
 $GLOBALS['interface'] = ['allowExtensions' => ['json' => 'application/json', 'js' => 'text/javascript']];
@@ -36,4 +36,5 @@ $server->on('close', '\plugins\server::close');
 $server->on('WorkerExit', '\plugins\server::stopWorker');
 $server->on('start', static function () { echo "SECURITY_FIXTURE_READY\n"; });
 $server->start();
+
 

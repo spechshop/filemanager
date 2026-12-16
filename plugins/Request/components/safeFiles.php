@@ -227,38 +227,26 @@ final class safeFiles
 
     public static function compress(array $paths, string $destination, string $token): bool
     {
-        $temporary = securityPolicy::temporary('fm-zip-');
-        $zip = new \ZipArchive(); $snapshots = [];
-        try {
-            if ($zip->open($temporary, \ZipArchive::OVERWRITE) !== true) throw new \RuntimeException('archive');
-            $add = function (string $path, string $name, array $seen = []) use (&$add, &$snapshots, $zip, $token): void {
-                $path = securityPolicy::path($path, $token);
-                if (isset($seen[$path])) throw new \DomainException('recursive link');
-                $seen[$path] = true;
-                if (is_dir($path)) {
-                    $zip->addEmptyDir($name);
-                    foreach (self::listing($path, $token) as $item) $add($item['path'], $name . '/' . $item['name'], $seen);
-                } else {
-                    $snapshot = self::snapshot($path, $token); $snapshots[] = $snapshot;
-                    $zip->addFile($snapshot, $name);
-                }
-            };
-            foreach ($paths as $path) $add($path, basename($path));
-            $zip->close();
-            $input = fopen($temporary, 'rb');
-            try { self::writeStream($destination, $input, $token); }
-            finally { fclose($input); }
-            return true;
-        } finally {
-            foreach ($snapshots as $snapshot) @unlink($snapshot);
-            @unlink($temporary);
-        }
+        // One secure descriptor broker handles the complete ZIP. No source
+        // snapshots, no per-member subprocess, no second copy of the archive.
+        $configured = getenv('FILEMANAGER_ZIP_LEVEL');
+        $level = is_string($configured) && preg_match('/^[0-9]$/D', $configured) ? (int) $configured : 1;
+        self::close(self::start('zip-create', $destination, $token, parameters: ['paths' => array_values($paths), 'level' => $level]));
+        return true;
     }
 
     /** Read metadata for every entry before creating anything. Never extract links. */
     public static function extract(string $archive, string $target, string $token): array
     {
         $original = securityPolicy::path($archive, $token);
+        if (strtolower(pathinfo($original, PATHINFO_EXTENSION)) === 'zip') {
+            $operation = self::start('zip-extract', $original, $token, securityPolicy::path($target, $token), parameters: [
+                'maximum' => securityPolicy::limit('ARCHIVE_BYTES', 536870912),
+                'entryLimit' => securityPolicy::limit('ARCHIVE_ENTRIES', 10000)
+            ]);
+            self::close($operation);
+            if (empty($operation['result']['fallback'])) return ['success' => true, 'message' => 'Arquivo extraído com sucesso.'];
+        }
         $snapshot = self::snapshot($original, $token);
         $archive = $snapshot . '.' . preg_replace('/[^a-z0-9.]/i', '', basename($original));
         rename($snapshot, $archive);
@@ -386,4 +374,5 @@ final class safeFiles
         return ['success' => true, 'message' => 'Arquivo extraído com sucesso.'];
     }
 }
+
 
