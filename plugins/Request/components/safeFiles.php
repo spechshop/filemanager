@@ -62,6 +62,15 @@ final class safeFiles
 
     public static function reader(string $path, string $token, int $offset = 0, ?int $length = null): array { return self::start('read', $path, $token, null, $offset, $length); }
 
+    /** A single broker descriptor provides metadata, range selection and bytes. */
+    public static function download(string $path, string $token, string $range, string $ifRange, bool $head): array
+    {
+        $operation = self::start('download', $path, $token, parameters: ['range' => $range, 'ifRange' => $ifRange, 'head' => $head]);
+        // Do not request tiny PHP stream reads for an otherwise large transfer.
+        stream_set_chunk_size($operation['stream'], 262144);
+        return $operation;
+    }
+
     /** Batch secured text search, returning the matching input indices. */
     public static function searchFiles(array $paths, string $needle, string $token): array
     {
@@ -377,3 +386,4 @@ final class safeFiles
         return ['success' => true, 'message' => 'Arquivo extraído com sucesso.'];
     }
 }
+

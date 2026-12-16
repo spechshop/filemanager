@@ -4,6 +4,8 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import time
@@ -44,6 +46,74 @@ class FilesystemTests(unittest.TestCase):
         for handle in self.handles:
             handle.close()
         self.temp.cleanup()
+
+    def download(self, path, range_header='', if_range='', head=False, owner='restricted'):
+        request = dict(op='download', path=str(path), token=owner,
+                       tokenFile=str(self.store), base=str(self.base),
+                       range=range_header, ifRange=if_range, head=head)
+        result = subprocess.run(
+            [sys.executable, '-I', broker.__file__],
+            input=json.dumps(request).encode() + b'\n', capture_output=True, timeout=10)
+        metadata, _, body = result.stdout.partition(b'\n')
+        return result.returncode, json.loads(metadata), body
+
+    def test_download_range_and_descriptor_metadata(self):
+        fixture = self.a / 'backup.gz'
+        fixture.write_bytes(b'0123456789')
+        code, metadata, body = self.download(fixture)
+        self.assertEqual((code, metadata['size'], body), (0, 10, b'0123456789'))
+        etag = metadata['result']['etag']
+        for header, expected, start in [('bytes=3-', b'3456789', 3),
+                                        ('bytes=-3', b'789', 7),
+                                        ('bytes=8-999', b'89', 8)]:
+            code, meta, body = self.download(fixture, header, etag)
+            self.assertEqual((code, meta['result']['status'], meta['result']['start'], body),
+                             (0, 206, start, expected))
+        for header in ['bytes=10-', 'bytes=-0', 'bytes=3-1', 'bytes=0-1,2-3', 'bytes=999999999999999999999999-']:
+            code, meta, body = self.download(fixture, header)
+            self.assertEqual((code, meta['result']['status'], body), (0, 416, b''))
+        code, meta, body = self.download(fixture, 'bytes=3-', '"obsolete"')
+        self.assertEqual((code, meta['result']['status'], body), (0, 200, b'0123456789'))
+        code, meta, body = self.download(fixture, 'bytes=3-', head=True)
+        self.assertEqual((code, meta['result']['status'], meta['result']['length'], body), (0, 200, 10, b''))
+        fixture.write_bytes(b'')
+        code, meta, body = self.download(fixture, 'bytes=0-')
+        self.assertEqual((code, meta['result']['status'], body), (0, 416, b''))
+        code, meta, body = self.download(self.outside / 'keep')
+        self.assertEqual((code, meta['ok'], body), (1, False, b''))
+
+    def test_download_range_above_2_gib(self):
+        fixture = self.a / 'large-backup.gz'
+        with fixture.open('wb') as stream:
+            stream.seek(3 * 1024 ** 3)
+            stream.write(b'large-tail')
+        code, meta, body = self.download(fixture, 'bytes=3221225472-')
+        self.assertEqual((code, meta['size'], meta['result']['start'], body),
+                         (0, 3 * 1024 ** 3 + 10, 3 * 1024 ** 3, b'large-tail'))
+
+    def test_download_revocation_and_scope_change(self):
+        fixture = self.a / 'large-backup.gz'
+        with fixture.open('wb') as stream:
+            stream.truncate(32 * 1024 ** 2)
+        for change in ('revoked', 'scope'):
+            self.records['restricted'] = {'expire': int(time.time()) + 60, 'allowedRoots': [str(self.a), str(self.b)]}
+            self.save()
+            request = dict(op='download', path=str(fixture), token='restricted',
+                           tokenFile=str(self.store), base=str(self.base))
+            with subprocess.Popen([sys.executable, '-I', broker.__file__],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                child.stdin.write(json.dumps(request).encode() + b'\n')
+                child.stdin.close()
+                self.assertTrue(json.loads(child.stdout.readline())['ok'])
+                self.assertTrue(child.stdout.read(8192))
+                if change == 'revoked':
+                    self.records['restricted']['revoked'] = True
+                else:
+                    self.records['restricted']['allowedRoots'] = [str(self.b)]
+                self.save()
+                remaining = child.stdout.read()
+                self.assertNotEqual(child.wait(timeout=5), 0)
+                self.assertLess(len(remaining), 4 * 1024 ** 2)
 
     def test_admin_absolute_external_paths_and_root(self):
         files = self.files('admin')
@@ -321,3 +391,4 @@ class FilesystemTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
+
