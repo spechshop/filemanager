@@ -13,7 +13,7 @@ const {once} = require('node:events');
 const ROOT = path.resolve(__dirname, '../..');
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function fixture(tls, fn) {
+async function fixture(tls, fn, options = {}) {
     const php = process.env.SECURITY_PHP_BINARY || 'php';
     assert.equal(execFileSync(php, ['-r', 'echo extension_loaded("swoole") ? "yes" : "no";']).toString(), 'yes');
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-large-download-'));
@@ -42,6 +42,11 @@ async function fixture(tls, fn) {
     const env = {...process.env, SECURITY_HTTP_PORT: String(port), SECURITY_DOWNLOAD_TEST: '1',
         FILEMANAGER_DATA_DIR: tmp, FILEMANAGER_TOKENS_FILE: tokenFile,
         FILEMANAGER_ALLOWED_ROOTS: JSON.stringify([root]), FILEMANAGER_FILESYSTEM_PER_USER: '1'};
+    if (options.noSnapshots) {
+        env.FILEMANAGER_TEMP_DIR = path.join(tmp, 'not-a-directory');
+        fs.writeFileSync(env.FILEMANAGER_TEMP_DIR, 'fixture');
+        env.FILEMANAGER_ARCHIVE_BYTES = String(4 * 1024 ** 3);
+    }
     if (tls) {
         env.TUNNEL_FIXTURE_CERT = path.join(tmp, 'cert.pem');
         env.TUNNEL_FIXTURE_KEY = path.join(tmp, 'key.pem');
@@ -157,4 +162,37 @@ test('real TLS HTTP/2 download: flow control, exact bytes and full 3 GiB transfe
             assert.equal((await digest(resumed)).size, 32);
         } finally { resumedSession.destroy(); }
     });
+});
+
+test('real Swoole ZIP and UNZIP stream a complete 3 GiB archive without snapshots', {timeout: 240000}, async () => {
+    await fixture(false, async ({base, sparse}) => {
+        const root = path.dirname(sparse);
+        const auth = {Authorization: 'Bearer fixture'};
+        const form = new URLSearchParams();
+        form.append('files[]', sparse);
+        const started = performance.now();
+        const compressed = await fetch(base + '/compressMultipleFiles?path=' + encodeURIComponent(root), {
+            method: 'POST', headers: auth, body: form, signal: AbortSignal.timeout(180000)
+        });
+        assert.equal(compressed.status, 200, await compressed.clone().text());
+        const result = await compressed.json();
+        assert.equal(result.success, true, JSON.stringify(result));
+        const archive = result.path;
+        assert.ok(fs.statSync(archive).size > 3 * 1024 ** 3);
+        console.log('3 GiB ZIP (stored, no snapshot):', ((performance.now() - started) / 1000).toFixed(2), 's');
+        const extractStarted = performance.now();
+        const decompressed = await fetch(base + '/decompressFile', {
+            method: 'POST', headers: {...auth, 'Content-Type': 'application/json'},
+            body: JSON.stringify({path: root, namefile: path.basename(archive), type: 'yes'}),
+            signal: AbortSignal.timeout(180000)
+        });
+        assert.equal(decompressed.status, 200, await decompressed.clone().text());
+        assert.equal((await decompressed.json()).success, true);
+        console.log('3 GiB UNZIP (no snapshot):', ((performance.now() - extractStarted) / 1000).toFixed(2), 's');
+        const output = path.join(root, path.parse(archive).name, path.basename(sparse));
+        const expected = await digest(fs.createReadStream(sparse));
+        assert.deepEqual(await digest(fs.createReadStream(output)), expected);
+        assert.equal(expected.size, 3 * 1024 ** 3 + 17);
+        assert.equal(fs.readdirSync(root).some(name => name.startsWith('.fm-archive-')), false);
+    }, {noSnapshots: true});
 });

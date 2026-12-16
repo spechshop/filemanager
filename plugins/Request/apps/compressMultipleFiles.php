@@ -42,7 +42,6 @@ class compressMultipleFiles
             ]));
         }
         //var_dump($files);
-        foreach ($files as $file) securityPolicy::tree($file, securityPolicy::requestToken($request));
         securityPolicy::path($destination, securityPolicy::requestToken($request), false);
         if (!safeFiles::compress($files, $destination, securityPolicy::requestToken($request))) {
             return $response->end(json_encode([
@@ -58,3 +57,4 @@ class compressMultipleFiles
         ]));
     }
 }
+

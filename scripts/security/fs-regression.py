@@ -6,6 +6,8 @@ import json
 import os
 import subprocess
 import sys
+import zipfile
+import hashlib
 from pathlib import Path
 import tempfile
 import time
@@ -114,6 +116,112 @@ class FilesystemTests(unittest.TestCase):
                 remaining = child.stdout.read()
                 self.assertNotEqual(child.wait(timeout=5), 0)
                 self.assertLess(len(remaining), 4 * 1024 ** 2)
+
+    def archive_request(self, op, path, **options):
+        request = dict(op=op, token='restricted', tokenFile=str(self.store), base=str(self.base), path=str(path), **options)
+        result = subprocess.run([sys.executable, '-I', broker.__file__],
+                                input=json.dumps(request).encode() + b'\n', capture_output=True, timeout=30)
+        return result
+
+    def test_zip_direct_fast_roundtrip_and_already_compressed_members(self):
+        folder = self.a / 'backup'
+        folder.mkdir()
+        (folder / 'empty').mkdir()
+        (folder / 'nested').mkdir()
+        source = folder / 'nested' / 'backup.dump'
+        source.write_bytes(os.urandom(8 * 1024 * 1024))
+        (folder / 'readme.txt').write_text('fast zip\n' * 32768)
+        (folder / 'nested' / 'link.txt').symlink_to(folder / 'readme.txt')
+        # Creating a ZIP inside the selected source must not archive the ZIP
+        # itself or its temporary staging file.
+        archive = folder / 'generated.zip'
+        result = self.archive_request('zip-create', archive, paths=[str(folder)], level=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with zipfile.ZipFile(archive) as z:
+            self.assertEqual(z.getinfo('backup/nested/backup.dump').compress_type, zipfile.ZIP_STORED)
+            self.assertEqual(z.getinfo('backup/readme.txt').compress_type, zipfile.ZIP_DEFLATED)
+            self.assertIn('backup/empty/', z.namelist())
+            self.assertFalse(any('generated.zip' in name or '.fm-archive-' in name for name in z.namelist()))
+            self.assertEqual(z.read('backup/nested/link.txt'), (folder / 'readme.txt').read_bytes())
+        output = self.b / 'extracted'
+        result = self.archive_request('zip-extract', archive, target=str(output), maximum=24*1024**2, entryLimit=100)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(hashlib.sha256((output / 'backup/nested/backup.dump').read_bytes()).digest(),
+                         hashlib.sha256(source.read_bytes()).digest())
+        self.assertEqual((output / 'backup/nested/link.txt').read_text(), (folder / 'readme.txt').read_text())
+        self.assertTrue((output / 'backup/empty').is_dir())
+        self.assertFalse(any(self.a.rglob('.fm-archive-*')))
+        self.assertFalse(any(self.b.rglob('.fm-archive-*')))
+
+    def test_zip_rejects_unsafe_sources_without_replacing_existing_output(self):
+        folder = self.a / 'folder'
+        folder.mkdir()
+        (folder / 'one').write_bytes(b'hello')
+        (folder / 'escape').symlink_to(self.outside / 'keep')
+        destination = self.a / 'existing.zip'
+        destination.write_bytes(b'old complete archive')
+        result = self.archive_request('zip-create', destination, paths=[str(folder)], level=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(destination.read_bytes(), b'old complete archive')
+        self.assertEqual((self.outside / 'keep').read_text(), 'sentinel')
+        self.assertFalse(any(self.a.rglob('.fm-archive-*')))
+        (folder / 'escape').unlink()
+        hidden = folder / 'private-trash'
+        hidden.mkdir()
+        (hidden / 'secret').write_text('private')
+        result = self.archive_request('zip-create', destination, paths=[str(folder)], level=1, trashDirectory=str(hidden))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(destination.read_bytes(), b'old complete archive')
+
+    def test_zip_validates_all_members_before_writing(self):
+        archive = self.a / 'bad.zip'
+        target = self.b / 'output'
+        for bad in ('../outside/pwned', '/absolute-pwned', 'dir\\file', 'a/../../escape', 'pwned-link', 'first-safe/child'):
+            with zipfile.ZipFile(archive, 'w') as z:
+                z.writestr('first-safe', b'safe')
+                member = zipfile.ZipInfo(bad)
+                if bad == 'pwned-link':
+                    member.create_system = 3
+                    member.external_attr = 0o120777 << 16
+                z.writestr(member, b'evil')
+            result = self.archive_request('zip-extract', archive, target=str(target), maximum=100000, entryLimit=30)
+            self.assertNotEqual(result.returncode, 0, bad)
+            self.assertFalse(target.exists(), bad)
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('valid', b'12345')
+        for maximum, count in [(4, 30), (100, 0)]:
+            result = self.archive_request('zip-extract', archive, target=str(target), maximum=maximum, entryLimit=count)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(target.exists())
+
+    def test_zip_rejects_target_symlink_and_corrupt_member_atomically(self):
+        destination = self.b / 'output'
+        destination.mkdir()
+        (destination / 'link').symlink_to(self.outside)
+        archive = self.a / 'bad.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('first-safe', b'good')
+            z.writestr('link/keep', b'evil')
+        result = self.archive_request('zip-extract', archive, target=str(destination), maximum=100000, entryLimit=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((destination / 'first-safe').exists())
+        self.assertEqual((self.outside / 'keep').read_text(), 'sentinel')
+        # Corrupt a stored member without changing its metadata/CRC.
+        with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_STORED) as z:
+            z.writestr('existing', b'CORRUPT-ME')
+        archive.write_bytes(archive.read_bytes().replace(b'CORRUPT-ME', b'CORRUPT-NO'))
+        (destination / 'existing').write_text('keep original')
+        result = self.archive_request('zip-extract', archive, target=str(destination), maximum=100000, entryLimit=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((destination / 'existing').read_text(), 'keep original')
+        self.assertFalse(any(destination.rglob('.fm-archive-*')))
+        (destination / 'existing').chmod(0o644)
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('existing', b'valid replacement')
+        result = self.archive_request('zip-extract', archive, target=str(destination), maximum=100000, entryLimit=20)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual((destination / 'existing').read_bytes(), b'valid replacement')
+        self.assertEqual((destination / 'existing').stat().st_mode & 0o777, 0o644)
 
     def test_admin_absolute_external_paths_and_root(self):
         files = self.files('admin')
@@ -391,4 +499,5 @@ class FilesystemTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
+
 

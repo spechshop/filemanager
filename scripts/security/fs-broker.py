@@ -14,6 +14,8 @@ import os
 import stat
 import sys
 import time
+import zipfile
+import signal
 
 BENEATH = 0x08
 NO_MAGICLINKS = 0x02
@@ -762,6 +764,287 @@ def download_bytes(files, fd, plan):
         raise OSError('download changed during transfer')
 
 
+
+ZIP_BLOCK = 1024 * 1024
+ZIP_ALREADY_COMPRESSED = ('.zip', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.rar', '.zst',
+                          '.jpg', '.jpeg', '.png', '.webp', '.gif', '.mp3', '.mp4',
+                          '.webm', '.opus', '.ogg', '.pdf', '.dump')
+
+
+def zip_member(name):
+    if (not isinstance(name, str) or not name or name.startswith('/') or ':' in name
+            or '\\' in name or any(ord(c) < 32 or ord(c) == 127 for c in name)):
+        raise PermissionError('archive path')
+    parts = name.rstrip('/').split('/')
+    if any(part in ('', '.', '..') for part in parts) or len(parts) > 128:
+        raise PermissionError('archive path')
+    return '/'.join(parts)
+
+
+def zip_identity(info):
+    return info.st_dev, info.st_ino
+
+
+def zip_existing(parent, name):
+    try:
+        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise PermissionError('archive destination type')
+    return info
+
+
+def zip_atomic(files, parent, name, writer):
+    # Stage only the final stream, on the same filesystem. Never reopen a
+    # checked path or follow a target symlink; publish only a complete member.
+    previous = zip_existing(parent, name)
+    temporary = '.fm-archive-' + secrets.token_hex(16)
+    fd = openat2(parent, temporary, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    published = False
+    try:
+        identity = zip_identity(os.fstat(fd))
+        with os.fdopen(os.dup(fd), 'w+b') as output:
+            writer(output, identity)
+        files.authorize()
+        if zip_identity(os.stat(temporary, dir_fd=parent, follow_symlinks=False)) != identity:
+            raise PermissionError('archive staging changed')
+        current = zip_existing(parent, name)
+        if (current is None) != (previous is None) or (current is not None and
+                (zip_identity(current), current.st_mtime_ns, current.st_ctime_ns) !=
+                (zip_identity(previous), previous.st_mtime_ns, previous.st_ctime_ns)):
+            raise PermissionError('archive destination changed')
+        if current is not None:
+            staged = os.fstat(fd)
+            if (staged.st_uid, staged.st_gid) != (current.st_uid, current.st_gid):
+                os.fchown(fd, current.st_uid, current.st_gid)
+            os.fchmod(fd, stat.S_IMODE(current.st_mode) & 0o777)
+            os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+        else:
+            os.fchmod(fd, 0o640)
+            # Publish a brand-new file without overwriting a concurrent creator.
+            os.link(temporary, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+            os.unlink(temporary, dir_fd=parent)
+        published = True
+    finally:
+        os.close(fd)
+        if not published:
+            try:
+                os.unlink(temporary, dir_fd=parent)
+            except FileNotFoundError:
+                pass
+
+
+def zip_copy(files, source, destination, expected):
+    written = 0
+    while True:
+        files.authorize()
+        block = source.read(min(ZIP_BLOCK, expected - written + 1))
+        if not block:
+            break
+        written += len(block)
+        if written > expected:
+            raise PermissionError('archive size changed')
+        destination.write(block)
+    if written != expected:
+        raise PermissionError('archive truncated')
+    files.authorize()
+
+
+def zip_info(name, info, directory, level):
+    stamp = time.localtime(info.st_mtime)[:6]
+    if not 1980 <= stamp[0] <= 2107:
+        stamp = (1980, 1, 1, 0, 0, 0)
+    entry = zipfile.ZipInfo(name + ('/' if directory else ''), stamp)
+    entry.create_system = 3
+    entry.external_attr = ((stat.S_IFDIR if directory else stat.S_IFREG) | (stat.S_IMODE(info.st_mode) & 0o777)) << 16
+    if directory:
+        entry.external_attr |= 0x10
+    entry.compress_type = (zipfile.ZIP_STORED if directory or level == 0 or name.lower().endswith(ZIP_ALREADY_COMPRESSED)
+                           else zipfile.ZIP_DEFLATED)
+    entry.file_size = 0 if directory else info.st_size
+    # ZipInfo accepts a per-member compression level on all supported Python
+    # versions; the public name was introduced in Python 3.13.
+    if hasattr(entry, 'compress_level'):
+        entry.compress_level = level
+    else:
+        entry._compresslevel = level
+    return entry
+
+
+def zip_add(files, archive, fd, name, level, seen, names, skip):
+    files.authorize()
+    name = zip_member(name)
+    info = os.fstat(fd)
+    identity = zip_identity(info)
+    if identity in skip:
+        return
+    if name in names:
+        raise PermissionError('duplicate archive member')
+    names.add(name)
+    if stat.S_ISDIR(info.st_mode):
+        if identity in seen or len(seen) >= 128:
+            raise PermissionError('recursive archive link')
+        archive.writestr(zip_info(name, info, True, level), b'')
+        for child in os.listdir(fd):
+            # Also check the broker's private recovery scope for ordinary
+            # children; the open itself remains relative to the original fd.
+            candidate = os.path.join(os.readlink('/proc/self/fd/' + str(fd)), child)
+            files.locate(candidate)
+            if stat.S_ISLNK(os.stat(child, dir_fd=fd, follow_symlinks=False).st_mode):
+                # Preserve the existing behavior for authorized symbolic links,
+                # while revalidating and pinning the resolved target descriptor.
+                child_fd = files.open(candidate)
+                files.fds.remove(child_fd)
+            else:
+                child_fd = openat2(fd, child, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                zip_add(files, archive, child_fd, name + '/' + child, level, seen | {identity}, names, skip)
+            finally:
+                os.close(child_fd)
+    elif stat.S_ISREG(info.st_mode):
+        with os.fdopen(os.dup(fd), 'rb') as source, archive.open(zip_info(name, info, False, level), 'w', force_zip64=True) as output:
+            zip_copy(files, source, output, info.st_size)
+        updated = os.fstat(fd)
+        if (updated.st_size, updated.st_mtime_ns, updated.st_ctime_ns) != (info.st_size, info.st_mtime_ns, info.st_ctime_ns):
+            raise PermissionError('archive source changed')
+    else:
+        raise PermissionError('archive source type')
+
+
+def zip_create(files, destination, paths, level):
+    if not isinstance(paths, list) or not paths or any(not isinstance(p, str) or not p for p in paths):
+        raise PermissionError('archive sources')
+    if type(level) is not int or not 0 <= level <= 9:
+        raise PermissionError('archive compression level')
+    parent, name = files.parent(destination)
+    previous = zip_existing(parent, name)
+    # Acknowledge first so the short broker startup timeout is not a total
+    # archive job deadline; proc_close obtains the actual completion status.
+    reply({'ok': True})
+    def write(output, temporary):
+        skip = {temporary}
+        if previous is not None:
+            skip.add(zip_identity(previous))
+        names = set()
+        with zipfile.ZipFile(output, 'w', allowZip64=True) as archive:
+            for source in paths:
+                fd = files.open(source)
+                try:
+                    zip_add(files, archive, fd, os.path.basename(files.normalize(source)), level, set(), names, skip)
+                finally:
+                    files.release(fd)
+    zip_atomic(files, parent, name, write)
+
+
+def zip_directory(files, path):
+    # Open/create each component relative to the authorized root descriptor.
+    # Never follow a symlink introduced between validation and extraction.
+    _, rootfd, relative, resolved = files.locate(path)
+    if resolved != files.normalize(path):
+        raise PermissionError('archive destination link')
+    fd = os.dup(rootfd)
+    try:
+        for part in relative.split('/'):
+            if part == '.':
+                continue
+            files.authorize()
+            try:
+                child = openat2(fd, part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                try:
+                    os.mkdir(part, 0o750, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                child = openat2(fd, part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def zip_validate_destination(files, path, directory):
+    _, _, _, resolved = files.locate(path)
+    if resolved != files.normalize(path):
+        raise PermissionError('archive destination link')
+    # Preliminary metadata only: writes still use the confined descriptors.
+    probe = resolved
+    while not os.path.lexists(probe):
+        probe = os.path.dirname(probe)
+    info = os.lstat(probe)
+    if probe != resolved or directory:
+        if not stat.S_ISDIR(info.st_mode):
+            raise PermissionError('archive destination type')
+    elif not stat.S_ISREG(info.st_mode):
+        raise PermissionError('archive destination type')
+
+
+def zip_extract(files, source, target, maximum, entry_limit):
+    if type(maximum) is not int or maximum <= 0 or type(entry_limit) is not int or entry_limit <= 0:
+        raise PermissionError('archive limits')
+    fd = files.open(source)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        raise PermissionError('archive source type')
+    target = files.locate(target)[3]
+    supported = {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA}
+    if hasattr(zipfile, 'ZIP_ZSTANDARD'):
+        supported.add(zipfile.ZIP_ZSTANDARD)
+    with os.fdopen(os.dup(fd), 'rb') as stream, zipfile.ZipFile(stream) as archive:
+        entries = archive.infolist()
+        if len(entries) > entry_limit:
+            raise PermissionError('archive entry limit')
+        total = 0
+        names = {}
+        plan = []
+        for member in entries:
+            files.authorize()
+            if member.orig_filename != member.filename or member.flag_bits & 1:
+                raise PermissionError('archive member name or encryption')
+            name = zip_member(member.filename)
+            directory = member.is_dir()
+            mode = (member.external_attr >> 16) & 0o170000
+            if mode not in (0, stat.S_IFDIR if directory else stat.S_IFREG):
+                raise PermissionError('archive link or special file')
+            if name in names or member.file_size < 0 or (directory and member.file_size != 0):
+                raise PermissionError('duplicate or invalid archive member')
+            names[name] = directory
+            total += member.file_size
+            if total > maximum:
+                raise PermissionError('archive size limit')
+            destination = os.path.join(target, name)
+            zip_validate_destination(files, destination, directory)
+            if os.path.lexists(destination) and zip_identity(os.lstat(destination)) == zip_identity(info):
+                raise PermissionError('archive would overwrite itself')
+            plan.append((member, destination, directory))
+        for name in names:
+            parent_name = os.path.dirname(name)
+            while parent_name:
+                if parent_name in names and not names[parent_name]:
+                    raise PermissionError('conflicting archive members')
+                parent_name = os.path.dirname(parent_name)
+        # Keep the previous decoder for uncommon ZIP methods supported by
+        # libzip but not Python. No destination has been touched yet.
+        if any(member.compress_type not in supported for member in entries):
+            reply({'ok': True, 'result': {'fallback': True}})
+            return
+        reply({'ok': True})
+        for member, destination, directory in plan:
+            files.authorize()
+            parent = zip_directory(files, destination if directory else os.path.dirname(destination))
+            try:
+                if directory:
+                    continue
+                def write(output, _):
+                    with archive.open(member, 'r') as contents:
+                        zip_copy(files, contents, output, member.file_size)
+                zip_atomic(files, parent, os.path.basename(destination), write)
+            finally:
+                os.close(parent)
+
+
 def main():
     request = json.loads(sys.stdin.buffer.readline(1048576))
     files = None
@@ -770,7 +1053,17 @@ def main():
         files = Files(request)
         op = request['op']
         path = request.get('path')
-        if op == 'download':
+        if op in ('zip-create', 'zip-extract'):
+            def cancel_archive(_signum, _frame):
+                raise InterruptedError('archive canceled')
+            signal.signal(signal.SIGTERM, cancel_archive)
+        if op == 'zip-create':
+            replied = True
+            zip_create(files, path, request.get('paths'), request.get('level', 1))
+        elif op == 'zip-extract':
+            replied = True
+            zip_extract(files, path, request.get('target'), request.get('maximum'), request.get('entryLimit'))
+        elif op == 'download':
             fd = files.open(path)
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
@@ -943,7 +1236,7 @@ def main():
             reply({'ok': True})
         else:
             raise PermissionError('unknown operation')
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, zipfile.BadZipFile, RuntimeError):
         if not replied:
             reply({'ok': False})
         return 1
@@ -955,4 +1248,5 @@ def main():
 
 if __name__ == '__main__':
     sys.exit(main())
+
 

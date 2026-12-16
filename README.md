@@ -598,6 +598,16 @@ The system exposes numerous endpoints under `plugins/Request/apps/`:
 - `/decompressFile` - Extract archives
 - `/getArchiveDetails` - View archive contents
 
+ZIP creation/extraction runs in the descriptor-confined filesystem broker.
+It avoids per-source snapshots and intermediate decompressed files, writes in
+bounded blocks, and publishes completed archives/members atomically. The default
+ZIP compression level is 1 (speed); set `FILEMANAGER_ZIP_LEVEL=0..9` for other
+tradeoffs. Already compressed formats (including PostgreSQL custom dumps) are
+stored without recompression. The existing `FILEMANAGER_ARCHIVE_BYTES` (default
+512 MiB) and `FILEMANAGER_ARCHIVE_ENTRIES` limits still apply to extraction.
+Increase the limits explicitly for trusted large archives; uncommon ZIP
+compression methods and other archive formats retain the previous decoder.
+
 ### Code Features
 - `/codex` - AI code completion (GitHub Copilot)
 - `/codeGenerate` - Generate IntelliSense data
@@ -904,3 +914,4 @@ See [the security audit and reproducible checks](docs/security/audit.md) before 
 **Generated**: 2025-12-05
 **Version**: 1.0.0
 **Status**: Active Development
+
