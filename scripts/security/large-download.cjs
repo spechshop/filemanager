@@ -118,8 +118,8 @@ test('real HTTP/1.1 download: hash, HEAD, range beyond 2 GiB, disconnect and res
     });
 });
 
-test('real TLS HTTP/2 download: flow control and exact bytes', {timeout: 90000}, async () => {
-    await fixture(true, async ({base, pathFor, file, size, expected, cert}) => {
+test('real TLS HTTP/2 download: flow control, exact bytes and full 3 GiB transfer', {timeout: 240000}, async () => {
+    await fixture(true, async ({base, pathFor, file, sparse, size, expected, cert}) => {
         const session = http2.connect(base, {ca: cert, servername: 'localhost'});
         try {
             const request = session.request({':path': pathFor(file), authorization: 'Bearer fixture'});
@@ -127,6 +127,19 @@ test('real TLS HTTP/2 download: flow control and exact bytes', {timeout: 90000},
             const [headers] = await once(request, 'response');
             assert.equal(headers[':status'], 200);
             assert.deepEqual(await digest(request, true), {size, hash: expected});
+            // Sparse fixture avoids writing 3 GiB to disk, but the entire
+            // logical file must traverse the broker, TLS and HTTP/2.
+            const zero = Buffer.alloc(1024 * 1024);
+            const hash = crypto.createHash('sha256');
+            for (let i = 0; i < 3072; i++) hash.update(zero);
+            hash.update('end-of-large-file');
+            const large = session.request({':path': pathFor(sparse), authorization: 'Bearer fixture'});
+            const start = performance.now();
+            large.end();
+            const [largeHeaders] = await once(large, 'response');
+            assert.equal(largeHeaders[':status'], 200);
+            assert.deepEqual(await digest(large), {size: 3 * 1024 ** 3 + 17, hash: hash.digest('hex')});
+            console.log('3 GiB TLS HTTP/2 fixture:', ((performance.now() - start) / 1000).toFixed(2), 's');
             const canceled = session.request({':path': pathFor(file), authorization: 'Bearer fixture'});
             canceled.end();
             await once(canceled, 'data');
