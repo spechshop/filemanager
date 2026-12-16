@@ -718,6 +718,50 @@ def reply(value):
     sys.stdout.buffer.flush()
 
 
+def download_plan(info, range_header, if_range, head=False):
+    # All metadata and bytes refer to the very same securely opened descriptor.
+    size = info.st_size
+    identity = (info.st_dev, info.st_ino, size, info.st_mtime_ns, info.st_ctime_ns)
+    etag = '"' + hashlib.sha256(repr(identity).encode()).hexdigest() + '"'
+    result = dict(status=200, start=0, length=size, etag=etag, mtime=int(info.st_mtime))
+    if head or not range_header or (if_range and if_range != etag):
+        return result
+    match = re.fullmatch(r'bytes=([0-9]{0,20})-([0-9]{0,20})', range_header) if isinstance(range_header, str) else None
+    if not match or not any(match.groups()) or size == 0:
+        return dict(result, status=416, length=0)
+    first, last = match.groups()
+    if not first:
+        suffix = int(last)
+        if suffix == 0:
+            return dict(result, status=416, length=0)
+        start, end = max(0, size - suffix), size - 1
+    else:
+        start = int(first)
+        end = min(int(last), size - 1) if last else size - 1
+        if start >= size or end < start:
+            return dict(result, status=416, length=0)
+    return dict(result, status=206, start=start, length=end - start + 1)
+
+
+def download_bytes(files, fd, plan):
+    # Bigger, bounded blocks amortize pipe and policy overhead. Keep the
+    # descriptor guard and recheck scope/revocation before every block.
+    os.lseek(fd, plan['start'], os.SEEK_SET)
+    remaining = plan['length']
+    while remaining:
+        files.authorize()
+        block = os.read(fd, min(1048576, remaining))
+        if not block:
+            raise OSError('download truncated')
+        sys.stdout.buffer.write(block)
+        remaining -= len(block)
+    sys.stdout.buffer.flush()
+    files.authorize()
+    current = os.fstat(fd)
+    if download_plan(current, '', '')['etag'] != plan['etag']:
+        raise OSError('download changed during transfer')
+
+
 def main():
     request = json.loads(sys.stdin.buffer.readline(1048576))
     files = None
@@ -726,7 +770,18 @@ def main():
         files = Files(request)
         op = request['op']
         path = request.get('path')
-        if op in ('read', 'read-upload'):
+        if op == 'download':
+            fd = files.open(path)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise PermissionError('not a regular file')
+            head = request.get('head', False)
+            plan = download_plan(info, request.get('range', ''), request.get('ifRange', ''), head)
+            reply({'ok': True, 'size': info.st_size, 'result': plan})
+            replied = True
+            if not head and plan['status'] != 416:
+                download_bytes(files, fd, plan)
+        elif op in ('read', 'read-upload'):
             fd = files.open_upload(path) if op == 'read-upload' else files.open(path)
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
@@ -900,3 +955,4 @@ def main():
 
 if __name__ == '__main__':
     sys.exit(main())
+

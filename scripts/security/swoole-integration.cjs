@@ -1,4 +1,5 @@
 'use strict';
+require('./large-download.cjs');
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -246,3 +247,4 @@ test('real Swoole HTTP + WebSocket denied operations have no file/upload/process
         await new Promise(resolve => bridge.close(resolve)); fs.rmSync(tmp, {recursive: true, force: true});
     }
 });
+

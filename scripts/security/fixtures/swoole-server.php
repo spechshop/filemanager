@@ -20,6 +20,15 @@ if ($uploadPort > 0) {
     $listener = $server->listen('127.0.0.1', $uploadPort, SWOOLE_SOCK_TCP);
     $listener->set(['open_http_protocol' => true, 'open_websocket_protocol' => false, 'package_max_length' => 2147483648]);
 }
+// Opt-in fixture mirrors production hooks and HTTP/2 for large transfers.
+if (getenv('SECURITY_DOWNLOAD_TEST') === '1') {
+    $server->set(['enable_coroutine' => true, 'send_yield' => true, 'send_timeout' => 30, 'socket_buffer_size' => 4194304, 'open_http2_protocol' => $tls, 'http_compression' => false]);
+    Swoole\Runtime::enableCoroutine(SWOOLE_HOOK_ALL);
+    $server->on('WorkerError', static function ($server, $workerId, $workerPid, $exitCode, $signal) {
+        echo "SECURITY_DOWNLOAD_WORKER_ERROR exit=$exitCode signal=$signal
+";
+    });
+}
 $server->on('Request', '\plugins\Request\server::request');
 $server->on('open', '\plugins\server::open');
 $server->on('message', '\plugins\server::message');
@@ -27,3 +36,4 @@ $server->on('close', '\plugins\server::close');
 $server->on('WorkerExit', '\plugins\server::stopWorker');
 $server->on('start', static function () { echo "SECURITY_FIXTURE_READY\n"; });
 $server->start();
+

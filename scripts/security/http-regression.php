@@ -14,10 +14,13 @@ namespace Swoole\Http {
         public int $code = 200;
         public array $headers = [];
         public string $body = '';
+        public int $writes = 0;
         public function header($key, $value): void { $this->headers[strtolower($key)] = $value; }
         public function status($code, $reason = ''): void { $this->code = $code; }
         public function end($body = ''): bool { $this->body .= $body; return true; }
-        public function write($body): bool { $this->body .= $body; return true; }
+        public function write($body): bool { $this->writes++; $this->body .= $body; return true; }
+        public function isWritable(): bool { return true; }
+        public function close(): bool { return true; }
         public function sendfile($path): bool { $this->body .= file_get_contents($path); return true; }
     }
 }
@@ -294,6 +297,18 @@ namespace {
         }
         $r = invoke('downloadFile', ['tokenBrowser' => $valid, 'path' => $tmp . '/files/keep']);
         check($r->code === 200 && $r->body === 'sentinel', 'authorized download preserved');
+        $backup = str_repeat('backup-data-', 349526);
+        $large = $tmp . '/files/large.gz';
+        file_put_contents($large, $backup);
+        $query = ['tokenBrowser' => $valid, 'path' => $large];
+        $r = invoke('downloadFile', $query);
+        check($r->code === 200 && $r->body === $backup && $r->writes === (int) ceil(strlen($backup) / 262144), 'download coalesces short pipe reads without changing bytes');
+        $r = invoke('downloadFile', $query, [], ['range' => 'bytes=-13']);
+        check($r->code === 206 && $r->body === substr($backup, -13) && $r->headers['accept-ranges'] === 'bytes', 'download resumes using suffix ranges');
+        $r = invoke('downloadFile', $query, [], ['range' => 'bytes=99999999999-']);
+        check($r->code === 416 && $r->body === '', 'unsatisfiable range returns no file bytes');
+        $r = invoke('downloadFile', $query, [], [], [], null, false, 'HEAD');
+        check($r->code === 200 && $r->body === '' && (int) $r->headers['content-length'] === strlen($backup), 'download HEAD returns exact length without sending bytes');
     } finally {
         // No shell; never traverse a symlink while cleaning the private fixture.
         $clean = function ($path) use (&$clean) { if (is_link($path) || !is_dir($path)) { unlink($path); return; } foreach (scandir($path) as $name) if ($name !== '.' && $name !== '..') $clean($path . '/' . $name); rmdir($path); };
@@ -302,3 +317,4 @@ namespace {
     echo "$count assertions, $failed failures\n";
     exit($failed ? 1 : 0);
 }
+
