@@ -23,7 +23,8 @@
   "overrides": {
     "protobufjs": "^8.8.1",
     "intelephense": {
-      "html-to-text": "10.0.1"
+      "html-to-text": "10.0.1",
+      "semver@7.7.4": "7.8.6"
     },
     "get-uri@6.0.5": {
       "basic-ftp": "6.2.6"

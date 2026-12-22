@@ -11,6 +11,19 @@ const {createRequire} = require('node:module');
 const getUriRequire = createRequire(require.resolve('get-uri'));
 const intelephenseRequire = createRequire(require.resolve('intelephense/package.json'));
 
+test('Intelephense resolves patched semver and the lockfile has no GHSA-rfgr-cjwv-66j6 versions', () => {
+    const {satisfies} = intelephenseRequire('semver');
+    const {version} = intelephenseRequire('semver/package.json');
+    assert.ok(satisfies(version, '^7.8.6'), `Intelephense resolved semver ${version}`);
+
+    // The telemetry dependencies also install nested copies from the 5.x line.
+    const {packages} = require('../../package-lock.json');
+    for (const [path, pkg] of Object.entries(packages)) {
+        if (!path.endsWith('/semver')) continue;
+        assert.ok(satisfies(pkg.version, '^5.7.3 || ^6.3.2 || >=7.8.6'), `${path}@${pkg.version}`);
+    }
+});
+
 test('Intelephense HTML documentation conversion preserves formatting with the patched dependency', () => {
     assert.equal(intelephenseRequire('html-to-text/package.json').version, '10.0.1');
     const {convert, compile} = intelephenseRequire('html-to-text');
