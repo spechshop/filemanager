@@ -181,6 +181,20 @@
                                 <div id="fileManagerPtyBackendStatus" class="small text-muted mt-2"
                                      aria-live="polite"></div>
                             </div>
+
+                            <div class="settings-section p-3 mt-3">
+                                <label class="form-label fw-semibold" for="fileManagerPtyPort">
+                                    Porta do terminal PTY
+                                </label>
+                                <input class="form-control" id="fileManagerPtyPort" type="number"
+                                       min="1" max="65535" step="1" placeholder="6060"
+                                       aria-describedby="fileManagerPtyPortHelp">
+                                <div class="settings-description small mt-2" id="fileManagerPtyPortHelp">
+                                    Porta local (127.0.0.1) usada pelo Terminal PTY. Se estiver ocupada, o File Manager
+                                    encontra uma porta livre e salva automaticamente. Deixe em branco para usar 6060.
+                                    Reinicie o Terminal PTY para aplicar uma alteração.
+                                </div>
+                            </div>
                         </section>
 
                         <section class="p-4 settings-pane d-none" id="settingsCodexPane">
@@ -392,6 +406,7 @@
         const processName = document.getElementById('fileManagerProcessName');
         const ptyBackend = document.getElementById('fileManagerPtyBackend');
         const ptyBackendStatus = document.getElementById('fileManagerPtyBackendStatus');
+        const ptyPort = document.getElementById('fileManagerPtyPort');
         const saveButton = document.getElementById('saveFileManagerSettings');
         const servicesList = document.getElementById('fileManagerServicesList');
         const refreshServicesButton = document.getElementById('refreshFileManagerServices');
@@ -432,6 +447,7 @@
             toggle.disabled = busy;
             processName.disabled = busy;
             ptyBackend.disabled = busy;
+            ptyPort.disabled = busy;
             codexModel.disabled = busy || codexModels.length === 0;
             codexReasoning.disabled = busy || codexModels.length === 0 || !codexModel.value;
             saveButton.querySelector('.settings-save-label').classList.toggle('d-none', busy);
@@ -473,6 +489,7 @@
                 processName.value = data.settings.processName || '';
                 loadedPtyBackend = data.settings.ptyBackend || 'auto';
                 ptyBackend.value = loadedPtyBackend;
+                ptyPort.value = data.settings.ptyPort ?? '';
                 updateStatus();
                 updatePtyBackendStatus();
                 loadCodexModels(data.settings.codex || {}).catch(() => {});
@@ -1338,6 +1355,7 @@
                     body.set('autoRestart', toggle.checked ? 'true' : 'false');
                     body.set('processName', processName.value.trim());
                     body.set('ptyBackend', ptyBackend.value);
+                    body.set('ptyPort', ptyPort.value.trim());
                 }
                 const response = await fetch('/fileManagerSettings', {
                     method: 'POST',
@@ -1356,6 +1374,7 @@
                     const backendChanged = loadedPtyBackend !== data.settings.ptyBackend;
                     loadedPtyBackend = data.settings.ptyBackend || 'auto';
                     ptyBackend.value = loadedPtyBackend;
+                    ptyPort.value = data.settings.ptyPort ?? '';
                     updatePtyBackendStatus(backendChanged);
                     loadServices(false);
                     loadDiagnostics(false);

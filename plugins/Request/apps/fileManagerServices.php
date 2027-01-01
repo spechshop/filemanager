@@ -97,10 +97,9 @@ class fileManagerServices
 
         if ($action === 'restart') {
             if ($service === 'pty'
-                && self::portAlive(self::SERVICES['pty']['port'])
+                && self::portAlive(self::servicePort('pty'))
                 && self::serviceProcessIds('pty') === []) {
-                fileManagerConfig::setServiceEnabled('pty', true, $owner);
-                return 'Terminal PTY já está ativo; conexão recuperada pelo painel.';
+                fileManagerConfig::resolvePtyPort();
             }
             fileManagerConfig::setServiceEnabled($service, false, $owner);
             self::stop($service, $owner);
@@ -123,12 +122,16 @@ class fileManagerServices
         $statuses = [];
         foreach (self::SERVICES as $id => $definition) {
             [$available, $reason] = self::availability($id);
+            $port = self::servicePort($id, $config);
+            $activePort = $id === 'pty' ? fileManagerConfig::activePtyPort() : 0;
+            $running = $activePort > 0 ? self::portAlive($activePort) : self::portAlive($port);
+            if ($id === 'pty' && $running && $activePort > 0) $port = $activePort;
             $status = [
                 'id' => $id,
                 'name' => $definition['name'],
                 'description' => $definition['description'],
-                'port' => $definition['port'],
-                'running' => self::portAlive($definition['port']),
+                'port' => $port,
+                'running' => $running,
                 'enabled' => fileManagerConfig::serviceEnabled($config, $id),
                 'available' => $available,
                 'unavailableReason' => $reason,
@@ -208,10 +211,22 @@ class fileManagerServices
             : [false, 'As dependências do serviço GPT não estão instaladas.'];
     }
 
+    private static function servicePort(string $service, ?array $config = null): int
+    {
+        if ($service === 'pty') {
+            return fileManagerConfig::ptyPort($config);
+        }
+        return (int) (self::SERVICES[$service]['port'] ?? 0);
+    }
+
     private static function start(string $service, string $owner): void
     {
         $definition = self::SERVICES[$service];
-        if (self::portAlive($definition['port'])) {
+        $port = self::servicePort($service);
+        if ($service === 'pty' && self::portAlive($port) && self::serviceProcessIds($service) === []) {
+            $port = fileManagerConfig::resolvePtyPort();
+        }
+        if (self::portAlive($port)) {
             if (self::serviceProcessIds($service) !== []) {
                 return;
             }
@@ -229,28 +244,38 @@ class fileManagerServices
         $root = self::root();
         $log = securityPolicy::dataPath($definition['log'], $root . '/' . $definition['log']);
         $escapedCommand = implode(' ', array_map('escapeshellarg', $command));
+        $environment = $service === 'pty' ? 'export FILEMANAGER_PTY_PORT=' . $port . ' && ' : '';
         // Redirect the whole background subshell: otherwise `cd && nohup &`
         // keeps exec()'s output pipe open for the lifetime of the bridge.
         $shellCommand = '(cd ' . escapeshellarg($root)
-            . ' && exec nohup ' . $escapedCommand
+            . ' && ' . $environment . 'exec nohup ' . $escapedCommand
             . ') >> ' . escapeshellarg($log) . ' 2>&1 < /dev/null &';
         securityPolicy::requireAdmin($owner);
         exec($shellCommand);
 
-        if (!self::waitForPort($definition['port'], true, 6.0)) {
+        if (!self::waitForPort($port, true, 6.0)) {
             throw new \RuntimeException(
                 $definition['name'] . ' não iniciou. Consulte ' . basename($log) . '.'
             );
         }
+        if ($service === 'pty') fileManagerConfig::publishPtyPort($port);
     }
 
     private static function stop(string $service, string $owner): void
     {
         $definition = self::SERVICES[$service];
+        $port = $service === 'pty'
+            ? (fileManagerConfig::activePtyPort() ?: self::servicePort($service))
+            : self::servicePort($service);
         $pids = self::serviceProcessIds($service);
 
         if ($pids === []) {
-            if (!self::portAlive($definition['port'])) {
+            if (!self::portAlive($port)) {
+                if ($service === 'pty') fileManagerConfig::clearActivePtyPort();
+                return;
+            }
+            if ($service === 'pty') {
+                fileManagerConfig::clearActivePtyPort();
                 return;
             }
             throw new \RuntimeException(
@@ -264,7 +289,7 @@ class fileManagerServices
             self::signal($pid, 15);
         }
 
-        self::waitForPort($definition['port'], false, 3.0);
+        self::waitForPort($port, false, 3.0);
         foreach ($targets as $pid) {
             if (self::processExists($pid)) {
                 securityPolicy::requireAdmin($owner);
@@ -272,9 +297,10 @@ class fileManagerServices
             }
         }
 
-        if (!self::waitForPort($definition['port'], false, 2.0)) {
+        if (!self::waitForPort($port, false, 2.0)) {
             throw new \RuntimeException('Não foi possível interromper ' . $definition['name'] . '.');
         }
+        if ($service === 'pty') fileManagerConfig::clearActivePtyPort();
     }
 
     private static function startCommand(string $service): array
@@ -376,7 +402,8 @@ class fileManagerServices
 
     private static function ptyListenerProcessIds(): array
     {
-        $port = strtoupper(str_pad(dechex(self::SERVICES['pty']['port']), 4, '0', STR_PAD_LEFT));
+        $scanPort = fileManagerConfig::activePtyPort() ?: self::servicePort('pty');
+        $port = strtoupper(str_pad(dechex($scanPort), 4, '0', STR_PAD_LEFT));
         $socketInodes = [];
         foreach (['/proc/net/tcp', '/proc/net/tcp6'] as $table) {
             foreach (@file($table, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {

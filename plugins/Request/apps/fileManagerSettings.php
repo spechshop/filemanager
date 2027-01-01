@@ -116,14 +116,39 @@ class fileManagerSettings
             ]);
         }
 
+        $rawPtyPort = $request->post['ptyPort'] ?? null;
+        $ptyPort = null;
+        if ($rawPtyPort !== null) {
+            $text = is_int($rawPtyPort)
+                ? (string) $rawPtyPort
+                : (is_string($rawPtyPort) ? trim($rawPtyPort) : 'invalid');
+            if ($text === '') {
+                $ptyPort = 0;
+            } elseif (preg_match('/^\d{1,5}$/', $text) === 1 && (int) $text >= 1 && (int) $text <= 65535) {
+                $ptyPort = (int) $text;
+            } else {
+                return self::respond($response, 422, [
+                    'success' => false,
+                    'message' => 'A porta do terminal PTY deve ser um número entre 1 e 65535 (ou vazio para usar 6060).',
+                ]);
+            }
+        }
+
         try {
-            $config = fileManagerConfig::update(static function (array $config) use ($autoRestart, $ptyBackend, $processName): array {
+            $config = fileManagerConfig::update(static function (array $config) use ($autoRestart, $ptyBackend, $processName, $ptyPort): array {
                 $config['fileManager'] = is_array($config['fileManager'] ?? null)
                     ? $config['fileManager']
                     : [];
                 $config['fileManager']['autoRestart'] = $autoRestart;
                 $config['fileManager']['ptyBackend'] = $ptyBackend;
                 if ($processName !== null) $config['fileManager']['processName'] = $processName;
+                if ($ptyPort !== null) {
+                    if ($ptyPort === 0) {
+                        unset($config['fileManager']['ptyPort']);
+                    } else {
+                        $config['fileManager']['ptyPort'] = $ptyPort;
+                    }
+                }
                 return $config;
             }, static fn() => securityPolicy::requireAdmin($token));
 
@@ -198,6 +223,7 @@ class fileManagerSettings
             'autoRestart' => ($config['fileManager']['autoRestart'] ?? true) !== false,
             'processName' => $config['fileManager']['processName'] ?? '',
             'ptyBackend' => fileManagerConfig::ptyBackend($config),
+            'ptyPort' => fileManagerConfig::ptyPort($config),
             'codex' => fileManagerConfig::codexPreferences($config, $token),
         ];
     }

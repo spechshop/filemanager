@@ -5,7 +5,7 @@
 // Objetivo: quando o ambiente não tem root/npm ou o node-pty não pode
 // ser compilado, este servidor substitui o pty.js reproduzindo o mais
 // fielmente possível o seu comportamento:
-//   - Servidor WebSocket em 127.0.0.1:6060 (somente local).
+//   - Servidor WebSocket em 127.0.0.1:6060 (configurável via FILEMANAGER_PTY_PORT, somente local).
 //   - Cada conexão usa o "path" da URL como token da sessão.
 //   - Terminal PTY REAL (bash interativo) por token, criado via
 //     proc_open com descritores 'pty' (equivalente ao node-pty).

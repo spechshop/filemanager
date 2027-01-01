@@ -222,6 +222,115 @@ ws.on('close', () => process.exit(0));
         self.assertEqual(json.loads(config_file.read_text()), {**self.config, 'port': selected})
         self.stop()
 
+    def test_occupied_pty_port_is_replaced_and_reused(self):
+        config_file = Path(self.env['FILEMANAGER_CONFIG_FILE'])
+        self.config['fileManager']['services'] = {'pty': True, 'lsp': False, 'gpt': False, 'codex': False}
+        # Manual configured port (blocked) must win over the free environment candidate.
+        self.config['fileManager']['ptyPort'] = self.ports[1]
+        self.env['FILEMANAGER_PTY_PORT'] = str(free_port())
+        blocker = socket.socket()
+        blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        blocker.bind(('127.0.0.1', self.ports[1]))
+        blocker.listen()
+        def listening(port):
+            try:
+                socket.create_connection(('127.0.0.1', port), timeout=1).close()
+                return True
+            except OSError:
+                return False
+        try:
+            self.start()
+            until(lambda: self.service_pid('pty.js'))
+            saved = json.loads(config_file.read_text())['fileManager']['ptyPort']
+            self.assertNotIn(saved, (0, self.ports[1]))
+            self.assertEqual(int((self.root / '.runtime/pty-port').read_text().strip()), saved)
+            until(lambda: listening(saved))
+            request = urllib.request.Request(
+                f'https://127.0.0.1:{self.ports[0]}/fileManagerSettings?tokenBrowser=fixture',
+                headers={'Authorization': 'Bearer fixture'})
+            with self.http.open(request) as response:
+                self.assertEqual(json.load(response)['settings']['ptyPort'], saved)
+            request = urllib.request.Request(
+                f'https://127.0.0.1:{self.ports[0]}/fileManagerServices?tokenBrowser=fixture',
+                headers={'Authorization': 'Bearer fixture'})
+            with self.http.open(request) as response:
+                pty = next(s for s in json.load(response)['services'] if s['id'] == 'pty')
+            self.assertEqual(pty['port'], saved)
+            self.assertTrue(pty['running'])
+            self.stop()
+            # The blocked original port is still the environment override; the
+            # persisted fallback port must win and be reused.
+            self.start(write_config=False)
+            until(lambda: self.service_pid('pty.js'))
+            until(lambda: listening(saved))
+            self.assertEqual(json.loads(config_file.read_text())['fileManager']['ptyPort'], saved)
+            self.assertEqual(int((self.root / '.runtime/pty-port').read_text().strip()), saved)
+            self.stop()
+        finally:
+            blocker.close()
+
+    def test_pty_port_fallback_works_when_config_persist_fails(self):
+        config_file = Path(self.env['FILEMANAGER_CONFIG_FILE'])
+        self.config['fileManager']['services'] = {'pty': True, 'lsp': False, 'gpt': False, 'codex': False}
+        self.config['fileManager']['ptyPort'] = self.ports[1]
+        lock_directory = Path(str(config_file) + '.lock')
+        if lock_directory.is_dir():
+            shutil.rmtree(lock_directory)
+        else:
+            lock_directory.unlink(missing_ok=True)
+        lock_directory.mkdir()
+        blocker = socket.socket()
+        blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        blocker.bind(('127.0.0.1', self.ports[1]))
+        blocker.listen()
+        def listening(port):
+            try:
+                socket.create_connection(('127.0.0.1', port), timeout=1).close()
+                return True
+            except OSError:
+                return False
+        try:
+            self.start()
+            until(lambda: self.service_pid('pty.js'))
+            self.assertEqual(json.loads(config_file.read_text())['fileManager']['ptyPort'], self.ports[1])
+            active = int((self.root / '.runtime/pty-port').read_text().strip())
+            self.assertNotIn(active, (0, self.ports[1]))
+            until(lambda: listening(active))
+            request = urllib.request.Request(
+                f'https://127.0.0.1:{self.ports[0]}/fileManagerServices?tokenBrowser=fixture',
+                headers={'Authorization': 'Bearer fixture'})
+            with self.http.open(request) as response:
+                pty = next(s for s in json.load(response)['services'] if s['id'] == 'pty')
+            self.assertEqual(pty['port'], active)
+            self.assertTrue(pty['running'])
+            self.assertIn('Falha ao persistir a porta', self.output())
+            self.stop()
+        finally:
+            blocker.close()
+
+    def test_pty_port_setting_validated_and_saved(self):
+        self.config['fileManager']['services'] = dict.fromkeys(['pty', 'lsp', 'gpt', 'codex'], False)
+        self.start()
+        url = f'https://127.0.0.1:{self.ports[0]}/fileManagerSettings'
+        config_file = Path(self.env['FILEMANAGER_CONFIG_FILE'])
+
+        def save(value):
+            request = urllib.request.Request(url,
+                data=urllib.parse.urlencode({'autoRestart': 'true', 'ptyBackend': 'node', 'ptyPort': value}).encode(),
+                headers={'Authorization': 'Bearer fixture', 'Origin': self.env['FILEMANAGER_ORIGIN']})
+            with self.http.open(request) as response:
+                return json.load(response)['settings']['ptyPort']
+
+        for invalid in ('not-a-port', '0', '65536'):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                save(invalid)
+            self.assertEqual(error.exception.code, 422)
+        self.assertEqual(save(str(self.ports[1])), self.ports[1])
+        self.assertEqual(json.loads(config_file.read_text())['fileManager']['ptyPort'], self.ports[1])
+        self.assertEqual(save(''), self.ports[1])
+        self.assertNotIn('ptyPort', json.loads(config_file.read_text())['fileManager'])
+        self.stop()
+
     def test_kernel54_lists_after_authentication(self):
         self.config['fileManager']['services'] = dict.fromkeys(['pty', 'lsp', 'gpt', 'codex'], False)
         wrapper = self.root / 'python-kernel54'
@@ -409,6 +518,20 @@ os.execv('/usr/bin/python3',['python3']+sys.argv[1:])
                 self.assertTrue(state['running'])
             state = action(service, 'stop')
             self.assertFalse(state['running'])
+        # Starting the PTY through the panel on an occupied port must select and persist another.
+        blocker = socket.socket()
+        blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        blocker.bind(('127.0.0.1', self.ports[1]))
+        blocker.listen()
+        try:
+            state = action('pty', 'start')
+            self.assertTrue(state['running'])
+            self.assertNotEqual(state['port'], self.ports[1])
+            self.assertEqual(state['port'], json.loads((self.root / 'plugins/configInterface.json').read_text())['fileManager']['ptyPort'])
+            socket.create_connection(('127.0.0.1', state['port']), timeout=1).close()
+            action('pty', 'stop')
+        finally:
+            blocker.close()
         self.stop()
 
     def test_php_backend_and_sigint(self):

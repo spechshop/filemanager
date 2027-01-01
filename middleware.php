@@ -181,8 +181,38 @@ function fileManagerAuxiliaryProcess(array $command, string $service, int $port)
         // The manager respawns user processes even after an intentional stop.
         // Stay idle while disabled, or while a bridge started by the panel owns
         // the port. Re-read the saved setting instead of the manager's snapshot.
-        while (!$stopping && (!fileManagerServiceEnabled($service) || portAlive($port))) {
-            usleep(200000);
+        while (!$stopping) {
+            if (!fileManagerServiceEnabled($service)) {
+                usleep(200000);
+                continue;
+            }
+            if ($service === 'pty') {
+                $desired = \plugins\Request\fileManagerConfig::ptyPort();
+                $active = \plugins\Request\fileManagerConfig::activePtyPort();
+                $currentPort = $active > 0 ? $active : $desired;
+                if (!\plugins\Request\fileManagerConfig::portFree($currentPort)) {
+                    // A bridge started by the panel or an earlier launch owns the port.
+                    if ($active > 0 && $active === $desired && portAlive($currentPort)) {
+                        usleep(200000);
+                        continue;
+                    }
+                    $currentPort = \plugins\Request\fileManagerConfig::resolvePtyPort();
+                    if (!\plugins\Request\fileManagerConfig::portFree($currentPort)) {
+                        usleep(200000);
+                        continue;
+                    }
+                }
+                if ($currentPort > 0) {
+                    putenv('FILEMANAGER_PTY_PORT=' . $currentPort);
+                    \plugins\Request\fileManagerConfig::publishPtyPort($currentPort);
+                }
+                break;
+            }
+            if (portAlive($port)) {
+                usleep(200000);
+                continue;
+            }
+            break;
         }
         if ($stopping) return;
         $command = \plugins\Request\fileManagerProcessName::serviceCommand($command);
@@ -202,10 +232,11 @@ if (!function_exists('startPtyServer')) {
     function startPtyServer(): void
     {
         $backend = fileManagerPtyBackend();
+        $port = \plugins\Request\fileManagerConfig::resolvePtyPort();
         $node = $backend !== 'php' ? fileManagerPtyNodeBinary() : '';
         if ($node !== '') {
             echo "Iniciando PTY via node (node-pty)...\n";
-            fileManagerAuxiliaryProcess([$node, __DIR__ . '/pty.js'], 'pty', (int) (getenv('FILEMANAGER_PTY_PORT') ?: 6060));
+            fileManagerAuxiliaryProcess([$node, __DIR__ . '/pty.js'], 'pty', $port);
             return;
         }
         if ($backend === 'node') {
@@ -222,7 +253,7 @@ if (!function_exists('startPtyServer')) {
         echo $backend === 'php'
             ? "Iniciando PTY via PHP/Swoole...\n"
             : "node-pty indisponível; usando fallback em Swoole (pty.php)...\n";
-        fileManagerAuxiliaryProcess([$php, $ptyPhp], 'pty', (int) (getenv('FILEMANAGER_PTY_PORT') ?: 6060));
+        fileManagerAuxiliaryProcess([$php, $ptyPhp], 'pty', $port);
     }
 }
 
@@ -309,13 +340,19 @@ if (!function_exists('startCodexAgentServer')) {
         fileManagerAuxiliaryProcess([$node, $script], 'codex', (int) (getenv('CODEX_AGENT_PORT') ?: 3091));
     }
 }
-co\run(function () {
-    if (fileManagerServiceEnabled('pty') && !portAlive((int) (getenv('FILEMANAGER_PTY_PORT') ?: 6060))) {
+$ptyEnabled = fileManagerServiceEnabled('pty');
+$ptyPort = $ptyEnabled
+    ? \plugins\Request\fileManagerConfig::resolvePtyPort()
+    : \plugins\Request\fileManagerConfig::ptyPort();
+if ($ptyEnabled) \plugins\Request\fileManagerConfig::publishPtyPort($ptyPort);
+else \plugins\Request\fileManagerConfig::clearActivePtyPort();
+co\run(function () use ($ptyPort) {
+    if (fileManagerServiceEnabled('pty') && !portAlive($ptyPort)) {
         startPtyServer();
     } elseif (!fileManagerServiceEnabled('pty')) {
         echo "PTY desativado nas configurações do File Manager.\n";
     } else {
-        echo "Port 6060 is already in use.\n";
+        echo "Port {$ptyPort} is already in use.\n";
     }
     if (fileManagerServiceEnabled('lsp') && !portAlive((int) (getenv('FILEMANAGER_LSP_PORT') ?: 3057))) {
         startLspServer();

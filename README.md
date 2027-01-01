@@ -425,6 +425,7 @@ persist privately under `.runtime/tunnels/` (or `FILEMANAGER_DATA_DIR/tunnels/`)
 - **`ssl`** - Path to SSL certificate directory
 - **`fileManager.autoRestart`** - Restarts the middleware after a stop and when monitored PHP files change; it can also be changed from the File Manager settings panel
 - **`fileManager.ptyBackend`** - Selects `node`, `php`, or `auto` (Node.js with PHP/Swoole fallback) for terminal sessions
+- **`fileManager.ptyPort`** - Local port for the PTY terminal server (default: `6060`); if busy, the File Manager selects a free port and persists it automatically
 - **`fileManager.services`** - Controls whether PTY, LSP, legacy GPT and Codex Agent services start with the File Manager; each service can also be started, stopped or restarted from the settings panel
 - **`autoload`** - Plugin directories to autoload
 - **`allowExtensions`** - MIME types for static file serving
@@ -574,7 +575,7 @@ SSL_KEY_FILE=privkey.pem   # SSL key path
 | Service | Port | Configurable | Description |
 |---------|------|-------------|-------------|
 | Swoole WebSocket | 8080 | Yes (configInterface.json) | Main application server |
-| Node PTY | 6060 | No (hardcoded) | Terminal sessions |
+| Node PTY | 6060 | Yes (`fileManager.ptyPort` / settings panel) | Terminal sessions; falls back to a free persisted port when busy |
 | GPT Service | 3090 | No (hardcoded) | AI refactoring |
 | Codex Agent | 3091 | No (hardcoded) | Enterprise coding tasks; loopback only |
 
@@ -770,7 +771,7 @@ Certificate files (SSL/TLS):
 - Check file/directory write permissions
 
 **PTY not working:**
-- Confirm port 6060 is available
+- Confirm the configured PTY port (default 6060) is available or let it fall back automatically to a free port
 - Check `terminals.json` write permissions
 - Verify `files/` directory is writable
 

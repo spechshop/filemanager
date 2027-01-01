@@ -805,9 +805,19 @@ class server extends OpenConnection
         return self::$terminalGuards[$token]['gate'];
     }
 
+    private static function ptyPort(): int
+    {
+        if (class_exists(\plugins\Request\fileManagerConfig::class)) {
+            $active = \plugins\Request\fileManagerConfig::activePtyPort();
+            return $active > 0 ? $active : \plugins\Request\fileManagerConfig::ptyPort();
+        }
+        return (int) (getenv('FILEMANAGER_PTY_PORT') ?: 6060);
+    }
+
     public static function getWsClient(mixed $tokenBrowser): Client
     {
-        $wsClient = new Client("127.0.0.1", (int) (getenv('FILEMANAGER_PTY_PORT') ?: 6060));
+        $port = self::ptyPort();
+        $wsClient = new Client("127.0.0.1", $port);
         // Cliente WS deve mascarar frames (RFC 6455); timeout alto evita
         // cortar sessões ociosas do terminal entre teclas.
         $wsClient->set([
@@ -816,7 +826,7 @@ class server extends OpenConnection
         ]);
         $wsClient->setHeaders(['X-FileManager-Bridge' => securityPolicy::bridgeSecret()]);
         if (!$wsClient->upgrade("/$tokenBrowser")) {
-            throw new Exception('Falha ao conectar no PTY local em 127.0.0.1:6060');
+            throw new Exception('Falha ao conectar no PTY local em 127.0.0.1:' . $port);
         }
         $GLOBALS["xterm"][$tokenBrowser]["wsClient"] = $wsClient;
 

@@ -101,8 +101,11 @@ let termcw = {};
 let outputCache = {};
 let terminalIds = loadTerminalsFromFile();
 
-server.listen(Number(process.env.FILEMANAGER_PTY_PORT || 6060), '127.0.0.1', () => {
-    console.log('PTY server listening on 127.0.0.1:6060 (local only)');
+const listenPort = Number(process.env.FILEMANAGER_PTY_PORT || 6060);
+server.listen(listenPort, '127.0.0.1', () => {
+    const address = server.address();
+    const activePort = address && typeof address === 'object' ? address.port : listenPort;
+    console.log(`PTY server listening on 127.0.0.1:${activePort} (local only)`);
 });
 
 wss.on('connection', (ws, req) => {

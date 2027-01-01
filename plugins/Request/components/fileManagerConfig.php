@@ -112,6 +112,130 @@ class fileManagerConfig
         return in_array($backend, ['auto', 'node', 'php'], true) ? $backend : 'auto';
     }
 
+    public static function ptyPort(?array $config = null): int
+    {
+        if ($config === null) {
+            try {
+                $config = self::read();
+            } catch (\Throwable) {
+                $config = [];
+            }
+        }
+        $configured = $config['fileManager']['ptyPort'] ?? null;
+        if (is_int($configured) || (is_string($configured) && ctype_digit(trim($configured)))) {
+            $port = (int) $configured;
+            if ($port >= 1 && $port <= 65535) return $port;
+        }
+        $env = getenv('FILEMANAGER_PTY_PORT');
+        if (is_string($env) && ctype_digit(trim($env))) {
+            $port = (int) trim($env);
+            if ($port >= 1 && $port <= 65535) return $port;
+        }
+        return 6060;
+    }
+
+    private static function ptyPortStateFile(): string
+    {
+        return securityPolicy::dataPath('pty-port', dirname(__DIR__, 3) . '/.runtime/pty-port');
+    }
+
+    public static function activePtyPort(): int
+    {
+        $file = self::ptyPortStateFile();
+        if (!is_file($file) || is_link($file)) return 0;
+        $contents = @file_get_contents($file);
+        if (!is_string($contents) || preg_match('/^\s*(\d{1,5})\s*$/', $contents, $match) !== 1) return 0;
+        $port = (int) $match[1];
+        return $port >= 1 && $port <= 65535 ? $port : 0;
+    }
+
+    public static function clearActivePtyPort(): void
+    {
+        $file = self::ptyPortStateFile();
+        if (is_file($file) && !is_link($file)) @unlink($file);
+    }
+
+    public static function publishPtyPort(int $port): void
+    {
+        if ($port < 1 || $port > 65535) return;
+        $file = self::ptyPortStateFile();
+        $directory = dirname($file);
+        if ((!is_dir($directory) && !@mkdir($directory, 0700, true) && !is_dir($directory)) || is_link($directory)) return;
+        $temporary = @tempnam($directory, '.pty-port-');
+        if ($temporary === false) return;
+        if (@file_put_contents($temporary, $port . "\n", LOCK_EX) === false
+            || !@chmod($temporary, 0600)
+            || !@rename($temporary, $file)) {
+            @unlink($temporary);
+        }
+    }
+
+    public static function portFree(int $port): bool
+    {
+        if ($port < 1 || $port > 65535) return false;
+        $socket = @stream_socket_server('tcp://127.0.0.1:' . $port, $errorCode, $errorMessage, STREAM_SERVER_BIND);
+        if ($socket === false) return false;
+        fclose($socket);
+        return true;
+    }
+
+    public static function freePtyPort(): int
+    {
+        $socket = @stream_socket_server('tcp://127.0.0.1:0', $errorCode, $errorMessage, STREAM_SERVER_BIND);
+        if ($socket === false) return 0;
+        $name = stream_socket_get_name($socket, false);
+        fclose($socket);
+        if (!is_string($name)) return 0;
+        $separator = strrpos($name, ':');
+        if ($separator === false) return 0;
+        $port = (int) substr($name, $separator + 1);
+        return $port >= 1 && $port <= 65535 ? $port : 0;
+    }
+
+    public static function nextFreePtyPort(int $preferred): int
+    {
+        $limit = min(65535, $preferred + 100);
+        for ($port = $preferred + 1; $port <= $limit; $port++) {
+            if (self::portFree($port)) return $port;
+        }
+        return self::freePtyPort();
+    }
+
+    public static function persistPtyPort(int $previous, int $port): void
+    {
+        if ($port < 1 || $port > 65535) return;
+        try {
+            self::update(static function (array $config) use ($previous, $port): array {
+                $current = $config['fileManager']['ptyPort'] ?? null;
+                $currentPort = (is_int($current) || (is_string($current) && ctype_digit(trim($current))))
+                    ? (int) $current
+                    : 0;
+                if ($currentPort !== 0 && $currentPort !== $previous) {
+                    throw new \RuntimeException('A porta PTY configurada mudou durante a inicialização.');
+                }
+                $config['fileManager'] = is_array($config['fileManager'] ?? null)
+                    ? $config['fileManager']
+                    : [];
+                $config['fileManager']['ptyPort'] = $port;
+                return $config;
+            });
+        } catch (\RuntimeException $error) {
+            error_log("[filemanager] Porta PTY {$port} em uso. Falha ao persistir a porta: " . $error->getMessage());
+        }
+    }
+
+    public static function resolvePtyPort(?array $config = null): int
+    {
+        $configured = self::ptyPort($config);
+        if (self::portFree($configured)) return $configured;
+        $selected = self::nextFreePtyPort($configured);
+        if ($selected > 0 && $selected !== $configured) {
+            self::persistPtyPort($configured, $selected);
+            return $selected;
+        }
+        return $configured;
+    }
+
     public static function setServiceEnabled(string $service, bool $enabled, string $token): array
     {
         return self::update(static function (array $config) use ($service, $enabled): array {
