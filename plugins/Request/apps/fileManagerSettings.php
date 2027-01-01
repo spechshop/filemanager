@@ -100,6 +100,14 @@ class fileManagerSettings
             ]);
         }
 
+        $processName = $request->post['processName'] ?? null;
+        if ($processName !== null && !fileManagerProcessName::valid($processName)) {
+            return self::respond($response, 422, [
+                'success' => false,
+                'message' => 'Use até 64 caracteres. Comece com uma letra ou número e use apenas letras, números, ponto, hífen, sublinhado, barra ou +.',
+            ]);
+        }
+
         $ptyBackend = strtolower(trim((string) ($request->post['ptyBackend'] ?? 'auto')));
         if (!in_array($ptyBackend, ['auto', 'node', 'php'], true)) {
             return self::respond($response, 422, [
@@ -109,12 +117,13 @@ class fileManagerSettings
         }
 
         try {
-            $config = fileManagerConfig::update(static function (array $config) use ($autoRestart, $ptyBackend): array {
+            $config = fileManagerConfig::update(static function (array $config) use ($autoRestart, $ptyBackend, $processName): array {
                 $config['fileManager'] = is_array($config['fileManager'] ?? null)
                     ? $config['fileManager']
                     : [];
                 $config['fileManager']['autoRestart'] = $autoRestart;
                 $config['fileManager']['ptyBackend'] = $ptyBackend;
+                if ($processName !== null) $config['fileManager']['processName'] = $processName;
                 return $config;
             }, static fn() => securityPolicy::requireAdmin($token));
 
@@ -187,6 +196,7 @@ class fileManagerSettings
     {
         return [
             'autoRestart' => ($config['fileManager']['autoRestart'] ?? true) !== false,
+            'processName' => $config['fileManager']['processName'] ?? '',
             'ptyBackend' => fileManagerConfig::ptyBackend($config),
             'codex' => fileManagerConfig::codexPreferences($config, $token),
         ];

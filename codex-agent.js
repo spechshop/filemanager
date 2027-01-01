@@ -548,9 +548,12 @@ async function startCodex() {
     if (stopping || codexProcess || codexStarting) return;
     codexStarting = true;
     codexReady = false;
-    let executable;
+    const title = process.execArgv.find(arg => arg.startsWith('--title='));
+    const label = title?.slice('--title='.length).split(' ')[0];
+    let executable, entry;
     try {
         executable = findCodexBinary();
+        entry = label ? fs.realpathSync(executable) : executable;
     } catch (error) {
         log(error.message);
         broadcastStatus("error", error.message);
@@ -577,7 +580,11 @@ async function startCodex() {
         codexStarting = false;
         return;
     }
-    codexProcess = spawn(executable, ["app-server", "--listen", "stdio://"], {
+    const args = ["app-server", "--listen", "stdio://"];
+    const nodeLauncher = label && entry.endsWith(".js");
+    if (nodeLauncher) args.unshift("--title=" + label, entry);
+    codexProcess = spawn(nodeLauncher ? process.execPath : executable, args, {
+        argv0: label,
         cwd: ROOT,
         env: codexEnv,
         stdio: ["pipe", "pipe", "pipe"],

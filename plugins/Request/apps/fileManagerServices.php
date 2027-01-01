@@ -225,7 +225,7 @@ class fileManagerServices
             throw new \RuntimeException((string) $reason);
         }
 
-        $command = self::startCommand($service);
+        $command = fileManagerProcessName::serviceCommand(self::startCommand($service));
         $root = self::root();
         $log = securityPolicy::dataPath($definition['log'], $root . '/' . $definition['log']);
         $escapedCommand = implode(' ', array_map('escapeshellarg', $command));
@@ -334,10 +334,7 @@ class fileManagerServices
             if (!is_string($raw) || $raw === '') {
                 continue;
             }
-            $args = array_values(array_filter(
-                explode("\0", $raw),
-                static fn(string $argument): bool => $argument !== ''
-            ));
+            $args = fileManagerProcessName::arguments($raw, $pid);
             $executable = basename((string) @readlink("/proc/$pid/exe"));
             if ($executable === '') {
                 $executable = basename($args[0] ?? '');
@@ -424,7 +421,12 @@ class fileManagerServices
                 continue;
             }
 
-            $command = str_replace("\0", ' ', (string) @file_get_contents($processDirectory . '/cmdline'));
+            $raw = (string) @file_get_contents($processDirectory . '/cmdline');
+            // Single-title bridges were already checked against this installation.
+            if (!str_contains(rtrim($raw, "\0"), "\0")) {
+                continue;
+            }
+            $command = str_replace("\0", ' ', $raw);
             if (str_contains($command, 'pty.js')
                 || str_contains($command, 'pty.php')
                 || self::parentCommandContains($pid, 'nodePTY')
@@ -550,7 +552,7 @@ class fileManagerServices
             if (!is_string($cmdline)) {
                 continue;
             }
-            $command = str_replace("\0", ' ', $cmdline);
+            $command = implode(' ', array_slice(fileManagerProcessName::arguments($cmdline, $pid), 1));
             if (str_contains($command, 'pty.js')) {
                 return 'node';
             }

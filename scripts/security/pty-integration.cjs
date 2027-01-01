@@ -35,7 +35,7 @@ for (const backend of backends) test(`real ${backend} PTY: unauthorized requests
     const moduleDirectory = process.env.SECURITY_NODE_MODULES || path.join(ROOT, 'node_modules');
     const php = process.env.SECURITY_PHP_BINARY || 'php';
     if (backend === 'php') assert.equal(execFileSync(php, ['-r', 'echo extension_loaded("swoole") ? "yes" : "no";']).toString(), 'yes', 'Swoole required; this is not a passing skipped test');
-    for (const file of ['pty.js', 'pty.php', 'scripts/terminal-profile.sh', 'scripts/terminal-command.sh', 'scripts/runtime-exec.sh', 'scripts/security/bridge-auth.cjs', 'plugins/Request/components/appController.php', 'plugins/Request/components/securityPolicy.php']) {
+    for (const file of ['pty.js', 'pty.php', 'scripts/terminal-profile.sh', 'scripts/terminal-command.sh', 'scripts/runtime-exec.sh', 'scripts/security/bridge-auth.cjs', 'plugins/Request/components/fileManagerProcessName.php', 'plugins/Request/components/appController.php', 'plugins/Request/components/securityPolicy.php']) {
         const target = path.join(tmp, file); fs.mkdirSync(path.dirname(target), {recursive: true}); fs.copyFileSync(path.join(ROOT, file), target);
     }
     fs.mkdirSync(path.join(tmp, 'files')); fs.symlinkSync(moduleDirectory, path.join(tmp, 'node_modules'), 'dir');

@@ -13,6 +13,19 @@ export PATH
 set +e
 
 SCRIPT_PATH="${BASH_SOURCE[0]}"
+controller_stdin=0
+if [[ $# = 0 && -n "${FILEMANAGER_CONTROLLER_PATH:-}" ]]; then
+    case "${FILEMANAGER_CONTROLLER_ROLE:-}" in
+        __watchdog|__log)
+            SCRIPT_PATH="$FILEMANAGER_CONTROLLER_PATH"
+            set -- "$FILEMANAGER_CONTROLLER_ROLE"
+            BASH="$FILEMANAGER_CONTROLLER_BASH"
+            set +o posix
+            unset BASH_ENV FILEMANAGER_CONTROLLER_PATH FILEMANAGER_CONTROLLER_ROLE FILEMANAGER_CONTROLLER_BASH
+            controller_stdin=3
+            ;;
+    esac
+fi
 if command -v readlink >/dev/null 2>&1; then
     RESOLVED_PATH="$(readlink -f "$SCRIPT_PATH" 2>/dev/null)"
     [ -n "$RESOLVED_PATH" ] && SCRIPT_PATH="$RESOLVED_PATH"
@@ -99,6 +112,22 @@ server_pids() {
         [ -r "$proc/cmdline" ] || continue
         argv=()
         mapfile -d '' -t argv 2>/dev/null < "$proc/cmdline" || continue
+        # Also recognize the older title format while upgrading running instances.
+        if [[ "${argv[0]:-}" == *" /"* && -z "${argv[1]:-}" ]]; then
+            executable="$(readlink "$proc/exe" 2>/dev/null)" || continue
+            argv=("$executable" "${argv[0]#* }")
+        elif [[ -z "${argv[1]:-}" ]]; then
+            local role fd target
+            IFS= read -r role 2>/dev/null < "$proc/comm" || continue
+            case "$role" in server.php|middleware.php|pty.php|pty.js|lsp.js|gpt.js|codex-agent.js) ;; *) continue ;; esac
+            for fd in "$proc"/fd/*; do
+                target="$(readlink "$fd" 2>/dev/null)" || continue
+                [[ "${target% (deleted)}" = "$APP_DIR/$role" ]] || continue
+                executable="$(readlink "$proc/exe" 2>/dev/null)" || continue
+                argv=("$executable" "$APP_DIR/$role")
+                break
+            done
+        fi
         [ "${#argv[@]}" -gt 1 ] || continue
         executable="${argv[0]##*/}"
         case "$executable" in
@@ -459,6 +488,25 @@ stop_server() {
     ok "FileManager desligado."
 }
 
+# Keep both background controller roles identifiable alongside the PHP tree.
+# Feed the controller script on stdin so Bash needs only argv[0]. FD 3 carries log input.
+controller_command() {
+    local runtime="${1:-}" name config="${FILEMANAGER_CONFIG_FILE:-$APP_DIR/plugins/configInterface.json}"
+    local helper="$APP_DIR/plugins/Request/components/fileManagerProcessName.php"
+    controller=("$BASH" "$SCRIPT_PATH")
+    [ -r "$helper" ] && grep -q '"processName"' "$config" 2>/dev/null || return 0
+    [ -n "$runtime" ] || runtime="$(php_binary)" || return 0
+    name="$("$runtime" -r 'require $argv[1]; echo \plugins\Request\fileManagerProcessName::configured();' "$helper")" || return 0
+    if [ -n "$name" ]; then
+        controller=("$BASH" -c '
+            export FILEMANAGER_CONTROLLER_BASH="$1" FILEMANAGER_CONTROLLER_PATH="$2" FILEMANAGER_CONTROLLER_ROLE="$3"
+            # Bash gives the basename rbash special startup semantics.
+            if [[ ${0##*/} = rbash ]]; then export BASH_ENV=/proc/self/fd/0; fi
+            exec -a "$0" "$1" 3<&0 < "$2"
+        ' "$name" "$BASH" "$SCRIPT_PATH")
+    fi
+}
+
 launch_watchdog() {
     # Detach from the terminal and do not inherit lifecycle locks.
     # Caught signals in the controller become default in the exec child. Do
@@ -468,7 +516,9 @@ launch_watchdog() {
         reset_signals=(env '--default-signal=TERM,INT')
     fi
     rotate_log "$START_LOG"
-    nohup setsid "${reset_signals[@]}" "$BASH" "$SCRIPT_PATH" __watchdog </dev/null >>"$START_LOG" 2>&1 9>&- &
+    local -a controller
+    controller_command
+    nohup setsid "${reset_signals[@]}" "${controller[@]}" __watchdog </dev/null >>"$START_LOG" 2>&1 9>&- &
     LAUNCH_PID=$!
 }
 
@@ -482,6 +532,7 @@ stop_waiter() {
 }
 
 watchdog() {
+    local -a controller
     local php_bin main_pid result adopted recovery_timer waiter_pid
     exec 8>"$STATE_DIR/watchdog.lock" || return 1
     flock -n 8 || return 0
@@ -507,7 +558,8 @@ watchdog() {
             }
             state_write startup-stage "Executando $php_bin $SERVER" || return 1
             cd "$APP_DIR" || return 1
-            FILEMANAGER_MANAGED_INSTANCE="$INSTANCE_ID" setsid "$php_bin" "$SERVER" 8>&- 9>&- > >("$BASH" "$SCRIPT_PATH" __log 8>&- 9>&-) 2>&1 &
+            controller_command "$php_bin"
+            FILEMANAGER_MANAGED_INSTANCE="$INSTANCE_ID" setsid "$php_bin" "$SERVER" 8>&- 9>&- > >("${controller[@]}" __log 8>&- 9>&-) 2>&1 &
             main_pid=$!
             record_pid main.pid "$main_pid"
             adopted=0
@@ -818,7 +870,7 @@ if [ "$1" = start ]; then
 fi
 prepare_state || { err "Não foi possível preparar o estado do supervisor em $STATE_DIR."; exit 1; }
 case "$1" in
-    __log) log_stream; exit $? ;;
+    __log) log_stream <&"$controller_stdin"; exit $? ;;
     __watchdog) watchdog; exit $? ;;
 esac
 lock_lifecycle || { err "Não foi possível adquirir o lock do supervisor em $STATE_DIR."; exit 1; }

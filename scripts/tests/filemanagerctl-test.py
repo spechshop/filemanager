@@ -134,10 +134,16 @@ exit 1
         untouched = {unrelated.pid, mentioned.pid, ide_child.pid}
         self.owned -= untouched
         self.spawn([PHP, '-n', '-d', 'memory_limit=32M', str(self.root / 'middleware.php')], cwd='/')
-        self.spawn(['node', './pty.js'])
+        label = '--title=FILEMANAGER-PCG/8.5'
+        preload = str(ROOT / 'scripts/process-entry.cjs')
+        shutil.copy2(self.root / 'pty.js', other / 'pty.js')
+        other_bridge = self.spawn(['node', label, '--require', preload, './pty.js'], cwd=other)
+        self.owned.discard(other_bridge.pid)
+        self.spawn(['node', label, '--require', preload, './pty.js'])
+        until(lambda: (self.root / '.pty-ready').exists() and (other / '.pty-ready').exists())
         port = self.ready()
         self.assert_stopped(self.ctl('stop'), port)
-        for child in [unrelated, mentioned, ide_child]:
+        for child in [unrelated, mentioned, ide_child, other_bridge]:
             self.assertIsNone(child.poll(), 'unrelated process was terminated')
 
     def test_orphan_bridge_does_not_block_start_and_restart_replaces_relative_supervisor(self):

@@ -156,6 +156,16 @@
                             </div>
 
                             <div class="settings-section p-3 mt-3">
+                                <label class="form-label fw-semibold" for="fileManagerProcessName">Nome dos processos</label>
+                                <input class="form-control" id="fileManagerProcessName" maxlength="64"
+                                       placeholder="FILEMANAGER-PCG/8.5" aria-describedby="fileManagerProcessNameHelp">
+                                <div class="settings-description small mt-2" id="fileManagerProcessNameHelp">
+                                    Título completo exibido na coluna COMMAND de <code>ps aux</code>. Deixe em branco para usar o padrão.
+                                    Salve e execute <code>filemanagerctl restart</code> para aplicar a todos os serviços.
+                                </div>
+                            </div>
+
+                            <div class="settings-section p-3 mt-3">
                                 <label class="form-label fw-semibold" for="fileManagerPtyBackend">
                                     Backend do terminal PTY
                                 </label>
@@ -379,6 +389,7 @@
         const toggle = document.getElementById('fileManagerAutoRestart');
         const status = document.getElementById('fileManagerAutoRestartStatus');
         const restartSystemButton = document.getElementById('restartFileManagerSystem');
+        const processName = document.getElementById('fileManagerProcessName');
         const ptyBackend = document.getElementById('fileManagerPtyBackend');
         const ptyBackendStatus = document.getElementById('fileManagerPtyBackendStatus');
         const saveButton = document.getElementById('saveFileManagerSettings');
@@ -419,6 +430,7 @@
             formBusy = busy;
             saveButton.disabled = busy || (activePaneId === 'settingsCodexPane' && codexModels.length === 0);
             toggle.disabled = busy;
+            processName.disabled = busy;
             ptyBackend.disabled = busy;
             codexModel.disabled = busy || codexModels.length === 0;
             codexReasoning.disabled = busy || codexModels.length === 0 || !codexModel.value;
@@ -458,6 +470,7 @@
                     throw new Error(data.message || 'Não foi possível carregar as configurações.');
                 }
                 toggle.checked = data.settings.autoRestart !== false;
+                processName.value = data.settings.processName || '';
                 loadedPtyBackend = data.settings.ptyBackend || 'auto';
                 ptyBackend.value = loadedPtyBackend;
                 updateStatus();
@@ -1323,6 +1336,7 @@
                 } else {
                     body.set('settingGroup', 'system');
                     body.set('autoRestart', toggle.checked ? 'true' : 'false');
+                    body.set('processName', processName.value.trim());
                     body.set('ptyBackend', ptyBackend.value);
                 }
                 const response = await fetch('/fileManagerSettings', {
@@ -1338,6 +1352,7 @@
                 toggle.checked = data.settings.autoRestart !== false;
                 updateStatus();
                 if (!codexPane) {
+                    processName.value = data.settings.processName || '';
                     const backendChanged = loadedPtyBackend !== data.settings.ptyBackend;
                     loadedPtyBackend = data.settings.ptyBackend || 'auto';
                     ptyBackend.value = loadedPtyBackend;

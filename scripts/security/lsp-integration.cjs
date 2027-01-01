@@ -47,7 +47,9 @@ async function fixture(t, mode = 'real', relay = false) {
     const save = () => { fs.writeFileSync(tokenFile + '.tmp', JSON.stringify(tokens)); fs.renameSync(tokenFile + '.tmp', tokenFile); }; save();
     const trace = path.join(tmp, 'trace.cjs');
     fs.writeFileSync(trace, `process.once('exit', () => require('node:fs').writeFileSync(require('node:path').join(__dirname, 'modules-' + process.pid + '.json'), JSON.stringify(Object.keys(require.cache).filter(p => p.includes('/node_modules/')).map(p => p.split('/node_modules/').slice(1).join('/node_modules/')))));`);
-    const bridge = spawn(process.execPath, [path.join(tmp, 'lsp.js')], {cwd: tmp, env: {...process.env, NODE_OPTIONS: `--require=${trace}`, FILEMANAGER_LSP_PORT: String(port), FILEMANAGER_BRIDGE_SECRET: secret, FILEMANAGER_TOKENS_FILE: tokenFile}, stdio: ['ignore', 'pipe', 'pipe']});
+    const script = path.join(tmp, 'lsp.js');
+    const args = mode === 'real' ? ['--title=FILEMANAGER-PCG/8.5', script] : [script];
+    const bridge = spawn(process.execPath, args, {cwd: tmp, env: {...process.env, NODE_OPTIONS: `--require=${trace}`, FILEMANAGER_LSP_PORT: String(port), FILEMANAGER_BRIDGE_SECRET: secret, FILEMANAGER_TOKENS_FILE: tokenFile}, stdio: ['ignore', 'pipe', 'pipe']});
     let output = ''; bridge.stdout.on('data', x => { output += x; }); bridge.stderr.on('data', x => { output += x; });
     const sockets = [], pids = new Set();
     t.after(async () => {
@@ -120,6 +122,7 @@ test('real Intelephense through authenticated WebSocket: PHP features, updates, 
     const samples = [];
     for (let cycle = 0; cycle < 3; cycle++) {
         const ws = await f.connect(), pid = await f.pid();
+        assert.equal(fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0+$/, ''), 'FILEMANAGER-PCG/8.5');
         await f.initialize(ws, cycle === 1 ? ['plaintext'] : ['markdown', 'plaintext']);
         const uri = pathToFileURL(path.join(f.tmp, 'document.php')).href;
         const text = '<?php\n// Unicode: ação 漢字 — exercises Content-Length byte framing.\n/** <p>Greeting <strong>details</strong> &amp; entities.</p> */ function greet(string $name): string { return $name; }\n$value = greet("world");\n$obj = new WorkspaceSymbol();\n$obj->workspaceMethod();\n';

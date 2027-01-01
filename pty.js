@@ -16,6 +16,31 @@ server.on('upgrade', (request, socket, head) => {
 });
 
 const shell = os.platform() === 'win32' ? 'powershell.exe' : 'bash';
+const configuredTitle = (() => {
+    if (os.platform() === 'win32') return '';
+    const title = process.execArgv.find(arg => arg.startsWith('--title='));
+    return title ? title.slice('--title='.length).split(' ')[0] : '';
+})();
+
+// The shell is already starting when the PTY is returned; its first output
+// proves it read argv, so the rewrite cannot race with Bash startup.
+function titleShell(pid, name) {
+    if (!pid || !name || os.platform() !== 'linux') return;
+    try {
+        const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+        const end = stat.lastIndexOf(')');
+        if (end < 0) return;
+        const fields = stat.slice(end + 1).trim().split(/\s+/);
+        const start = Number(fields[45]);
+        const limit = Number(fields[46]);
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(limit) || start <= 0 || limit <= start) return;
+        const label = Buffer.from(name);
+        const title = Buffer.alloc(limit - start);
+        label.copy(title, 0, 0, Math.min(label.length, title.length));
+        const memory = fs.openSync(`/proc/${pid}/mem`, 'r+');
+        try { fs.writeSync(memory, title, 0, title.length, start); } finally { fs.closeSync(memory); }
+    } catch {}
+}
 const terminals = new Map();
 const terminalClients = new Map();
 const OUTPUT_CACHE_SIZE = 50000; // bytes to keep per terminal for reconnect replay
@@ -172,7 +197,12 @@ function createNewTerminal(userToken) {
     outputCache[userToken] = '';
     // A terminal owns one data subscription for its entire lifetime. Browser
     // reconnects only join/leave the client set; they never attach PTY listeners.
+    let shellTitled = false;
     const dataSubscription = ptyProcess.onData(rawOutput => {
+        if (!shellTitled && configuredTitle) {
+            shellTitled = true;
+            titleShell(ptyProcess.pid, configuredTitle);
+        }
         if (!bridgeAuth.valid(userToken)) { closeTerminal(userToken, ptyProcess); return; }
         outputCache[userToken] = ((outputCache[userToken] || '') + rawOutput).slice(-OUTPUT_CACHE_SIZE);
         for (const client of terminalClients.get(userToken) || []) {

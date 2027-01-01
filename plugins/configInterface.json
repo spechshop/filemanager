@@ -41,7 +41,8 @@
             "lsp": false,
             "gpt": false,
             "codex": false
-        }
+        },
+        "processName": "fmhp/11"
     },
     "serverSettings": {
         "worker_num": 1,

@@ -15,6 +15,7 @@ require $deploymentAutoloader;
 require_once __DIR__ . '/vendor/autoload.php';
 sleep(1);
 include 'plugins/autoload.php';
+\plugins\Request\fileManagerProcessName::applyPhp(__FILE__);
 ini_set('display_errors', '0');
 ini_set('log_errors', '1');
 $serverSettings = cacheLibSpech::get('interface');
@@ -184,6 +185,7 @@ function fileManagerAuxiliaryProcess(array $command, string $service, int $port)
             usleep(200000);
         }
         if ($stopping) return;
+        $command = \plugins\Request\fileManagerProcessName::serviceCommand($command);
         $process->exec($command[0], array_slice($command, 1));
         throw new RuntimeException('Unable to execute auxiliary service');
     }, false, 0, false);

@@ -54,6 +54,22 @@ def descendants(pid):
         found |= added
 
 
+def process_arguments(entry):
+    args = entry.read_bytes().rstrip(b'\0').split(b'\0')
+    if len(args) == 1:
+        role = (entry.parent / 'comm').read_text().rstrip()
+        if role in ('server.php', 'middleware.php', 'pty.php', 'lsp.js', 'pty.js'):
+            for fd in (entry.parent / 'fd').glob('*'):
+                try:
+                    target = os.readlink(fd)
+                except OSError:
+                    continue
+                if Path(target).name == role:
+                    return [args[0], os.fsencode(target)]
+        return args[0].split(b' ', 1)
+    return args
+
+
 def free_port():
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
@@ -78,7 +94,7 @@ class StartupTest(unittest.TestCase):
             shutil.copy2(ROOT / name, self.root / name)
         (self.root / 'scripts/security').mkdir(parents=True)
         shutil.copy2(ROOT / 'scripts/runtime-exec.sh', self.root / 'scripts/runtime-exec.sh')
-        for helper in ('terminal-profile.sh', 'terminal-command.sh'):
+        for helper in ('terminal-profile.sh', 'terminal-command.sh', 'process-entry.cjs'):
             shutil.copy2(ROOT / 'scripts' / helper, self.root / 'scripts' / helper)
         shutil.copy2(ROOT / 'scripts/security/bridge-auth.cjs', self.root / 'scripts/security/bridge-auth.cjs')
         shutil.copy2(ROOT / 'scripts/security/fs-broker.py', self.root / 'scripts/security/fs-broker.py')
@@ -92,6 +108,7 @@ class StartupTest(unittest.TestCase):
         self.config['serverSettings'].update(
             ssl_cert_file=str(ROOT / 'fullchain.pem'), ssl_key_file=str(ROOT / 'privkey.pem'),
             worker_num=1, max_wait_time=5)
+        self.config['fileManager'].pop('processName', None)
         self.config['fileManager'].update(autoRestart=True, ptyBackend='node',
             services={'pty': True, 'lsp': True, 'gpt': False, 'codex': False})
         self.env = {**os.environ, 'FILEMANAGER_CONFIG_FILE': str(self.root / 'plugins/configInterface.json'),
@@ -143,7 +160,7 @@ class StartupTest(unittest.TestCase):
     def service_pid(self, script):
         for pid in descendants(self.child.pid):
             try:
-                args = Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
+                args = process_arguments(Path(f'/proc/{pid}/cmdline'))
                 if str(self.root / script).encode() in args:
                     return pid
             except OSError:
@@ -175,6 +192,7 @@ ws.on('close', () => process.exit(0));
         shell = int(marker.read_text())
         self.assertIn(shell, descendants(self.child.pid))
         self.owned.add(shell)
+        return shell
 
     def stop(self, sig=signal.SIGTERM):
         self.owned |= descendants(self.child.pid)
@@ -298,6 +316,36 @@ os.execv('/usr/bin/python3',['python3']+sys.argv[1:])
         finally:
             parent.chmod(0o700)
 
+    def test_process_name_saved_by_panel_and_visible_after_restart(self):
+        middleware = self.start()
+        url = f'https://127.0.0.1:{self.ports[0]}/fileManagerSettings'
+        name = 'FILEMANAGER-PCG/8.5'
+
+        def save(**fields):
+            request = urllib.request.Request(url,
+                data=urllib.parse.urlencode(dict(autoRestart='true', ptyBackend='node', **fields)).encode(),
+                headers={'Authorization': 'Bearer fixture', 'Origin': self.env['FILEMANAGER_ORIGIN']})
+            with self.http.open(request) as response:
+                return json.load(response)['settings']['processName']
+
+        with self.assertRaises(urllib.error.HTTPError) as invalid:
+            save(processName='invalid name')
+        self.assertEqual(invalid.exception.code, 422)
+        self.assertEqual(save(processName=name), name)
+        self.assertEqual(save(), name)  # older clients omit the field
+        os.kill(middleware, signal.SIGTERM)
+        self.ready(previous=middleware)
+        def commands():
+            pids = sorted({self.child.pid} | descendants(self.child.pid))
+            return subprocess.check_output(['ps', '-ww', '-o', 'args=', '-p', ','.join(map(str, pids))], text=True).splitlines()
+        until(lambda: self.service_pid('pty.js') and self.service_pid('lsp.js'))
+        shell = self.detached_terminal()
+        until(lambda: Path(f'/proc/{shell}/cmdline').read_bytes().rstrip(b'\0') == name.encode())
+        rows = commands()
+        self.assertEqual(set(rows), {name}, rows)
+        self.assertEqual(save(processName=''), '')
+        self.stop()
+
     def test_restart_respawn_and_sigterm(self):
         middleware = self.start()
         lsp = until(lambda: self.service_pid('lsp.js'))
@@ -328,6 +376,7 @@ os.execv('/usr/bin/python3',['python3']+sys.argv[1:])
                                       (3090, free_port()), (3091, free_port())]:
             source = source.replace(f"'port' => {original},", f"'port' => {replacement},")
         controller.write_text(source)
+        self.config['fileManager']['processName'] = 'FILEMANAGER-PCG/8.5'
         self.config['fileManager']['ptyBackend'] = 'php'
         self.start()
 
@@ -363,10 +412,12 @@ os.execv('/usr/bin/python3',['python3']+sys.argv[1:])
         self.stop()
 
     def test_php_backend_and_sigint(self):
-        self.config['fileManager']['ptyBackend'] = 'php'
+        name = 'FILEMANAGER-PCG/8.5'
+        self.config['fileManager'].update(ptyBackend='php', processName=name)
         self.start()
         until(lambda: self.service_pid('pty.php'))
-        self.detached_terminal()
+        shell = self.detached_terminal()
+        until(lambda: Path(f'/proc/{shell}/cmdline').read_bytes().rstrip(b'\0') == name.encode())
         self.stop(signal.SIGINT)
 
     def test_autorestart_disabled(self):
@@ -449,7 +500,7 @@ ws.on('close', code => process.exit(code === 1000 ? 0 : 1));
         scripts = {str(self.root / name).encode() for name in ['lsp.js', 'pty.js', 'pty.php']}
         for entry in Path('/proc').glob('[0-9]*/cmdline'):
             try:
-                if scripts.intersection(entry.read_bytes().split(b'\0')):
+                if scripts.intersection(process_arguments(entry)):
                     self.owned.add(int(entry.parent.name))
             except OSError:
                 pass

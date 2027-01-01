@@ -61,10 +61,7 @@ class fileManagerRuntime
             if (!is_string($commandLine) || $commandLine === '') {
                 continue;
             }
-            $arguments = array_values(array_filter(
-                explode("\0", $commandLine),
-                static fn(string $argument): bool => $argument !== ''
-            ));
+            $arguments = fileManagerProcessName::arguments($commandLine, $processId);
             $workingDirectory = (string) @readlink("/proc/$processId/cwd");
             foreach (array_slice($arguments, 1) as $argument) {
                 $candidate = str_starts_with($argument, '/')

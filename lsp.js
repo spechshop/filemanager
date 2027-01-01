@@ -67,7 +67,7 @@ function injectWorkspaceRoot(json) {
 }
 
 // Localiza o binário do Intelephense instalado via npm.
-function resolveIntelephense() {
+function resolveIntelephense(resolveLinks) {
     const candidates = [
         path.join(__dirname, 'node_modules', '.bin', 'intelephense'),
         path.join(__dirname, 'node_modules', 'intelephense', 'lib', 'intelephense.js'),
@@ -75,7 +75,7 @@ function resolveIntelephense() {
     for (const c of candidates) {
         try {
             require('fs').accessSync(c);
-            return c;
+            return resolveLinks ? require('fs').realpathSync(c) : c;
         } catch (e) { /* tenta o próximo */ }
     }
     return null;
@@ -113,7 +113,9 @@ wss.on('connection', (ws, request) => {
     ws.once('close', release);
     const timer = setInterval(() => { if (!bridgeAuth.valid(session)) ws.close(1008, 'Session expired'); }, 500);
     ws.once('close', () => clearInterval(timer));
-    const bin = resolveIntelephense();
+    const title = process.execArgv.find(arg => arg.startsWith('--title='));
+    const label = title?.slice('--title='.length).split(' ')[0];
+    const bin = resolveIntelephense(Boolean(label));
     if (!bin) {
         try {
             ws.send(JSON.stringify({
@@ -128,10 +130,12 @@ wss.on('connection', (ws, request) => {
 
     // Sobe o language server. Se for um .js chamamos via node; se for o
     // wrapper .bin executamos diretamente.
-    const isJs = bin.endsWith('.js');
-    const child = isJs
-        ? spawn(process.execPath, [bin, '--stdio'], { cwd: __dirname })
-        : spawn(bin, ['--stdio'], { cwd: __dirname });
+    const options = { cwd: __dirname };
+    if (label) options.argv0 = label;
+    const nodeArgs = label ? ['--title=' + label, bin, '--stdio'] : [bin, '--stdio'];
+    const child = bin.endsWith('.js')
+        ? spawn(process.execPath, nodeArgs, options)
+        : spawn(bin, ['--stdio'], options);
     ws.removeListener('close', release);
     child.once('close', release);
     children.add(child);

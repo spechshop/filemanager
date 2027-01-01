@@ -24,6 +24,8 @@
 
 require_once __DIR__ . '/plugins/Request/components/appController.php';
 require_once __DIR__ . '/plugins/Request/components/securityPolicy.php';
+require_once __DIR__ . '/plugins/Request/components/fileManagerProcessName.php';
+\plugins\Request\fileManagerProcessName::applyPhp(__FILE__);
 use plugins\Request\securityPolicy;
 use Swoole\WebSocket\Server;
 use Swoole\Http\Request;
@@ -182,6 +184,8 @@ function createNewTerminal(Server $server, string $token, int $fd): bool
         'cols'   => DEFAULT_COLS,
         'rows'   => DEFAULT_ROWS,
         'fd'     => null,
+        'title'  => \plugins\Request\fileManagerProcessName::configured(),
+        'titled' => false,
     ];
 
     // Tamanho inicial da janela (equivalente ao cols/rows do node-pty).
@@ -213,6 +217,11 @@ function onMasterReadable(Server $server, string $token, $master): void
     }
 
     if (!securityPolicy::terminalAllowed(securityPolicy::socketOwner($token))) { closeTerminal($token); return; }
+    // First output proves Bash has read argv; rewriting then cannot race startup.
+    if (!empty($GLOBALS['sessions'][$token]['title']) && empty($GLOBALS['sessions'][$token]['titled'])) {
+        $GLOBALS['sessions'][$token]['titled'] = true;
+        \plugins\Request\fileManagerProcessName::title((int) $GLOBALS['sessions'][$token]['pid'], (string) $GLOBALS['sessions'][$token]['title']);
+    }
     $data = @fread($master, 65536);
     if (!securityPolicy::terminalAllowed(securityPolicy::socketOwner($token))) { closeTerminal($token); return; }
 

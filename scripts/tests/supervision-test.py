@@ -191,6 +191,20 @@ class SupervisionTests(unittest.TestCase):
         self.f = Fixture()
         self.addCleanup(self.f.close)
 
+    def test_named_watchdog_and_log(self):
+        f = self.f
+        helper = Path('plugins/Request/components/fileManagerProcessName.php')
+        (f.root / helper.parent).mkdir(parents=True)
+        shutil.copy2(ROOT / helper, f.root / helper)
+        name = 'FILEMANAGER-PCG/8.5'
+        (f.root / 'plugins/configInterface.json').write_text(json.dumps({'fileManager': {'processName': name}}))
+        f.ctl('start')
+        args = Path(f'/proc/{f.watchdog()}/cmdline').read_bytes()
+        self.assertEqual(args.rstrip(b'\0'), name.encode())
+        # The logger shares the watchdog session. PHP has its own setsid session.
+        rows = subprocess.check_output(['ps', '-ww', '-s', str(f.watchdog()), '-o', 'args='], text=True).splitlines()
+        self.assertEqual(rows.count(name), 2, rows)
+
     def test_start_with_old_env_and_stop_signal(self):
         f = self.f
         f.script('env', """case "$1" in --default-signal=*) echo 'env: unrecognized option --default-signal' >&2; exit 125 ;; esac

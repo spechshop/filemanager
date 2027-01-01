@@ -92,6 +92,7 @@ if (function_exists('pcntl_async_signals')) {
 }
 
 while (!$stopping) {
+    \plugins\Request\fileManagerProcessName::applyPhp(__FILE__);
     print "Starting server...\n";
     $sharedPid = null;
     // Native blocking pipe IO lets pcntl deliver termination signals while the
