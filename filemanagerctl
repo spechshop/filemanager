@@ -703,7 +703,10 @@ show_start_failure() {
 start_server() {
     local attempt backend main_pid previous_pid='' stable=0
     LAUNCH_PID=''
+    mkdir -p "$STATE_DIR" || { err "Não foi possível preparar o estado em $STATE_DIR."; return 1; }
     (umask 077; : > "$START_LOG") || { err "Não foi possível gravar o diagnóstico em $START_LOG."; return 1; }
+    # root may prepare state before falling back to the service account owner.
+    if [ "$(id -u)" = 0 ]; then chown --reference="$STATE_DIR" "$START_LOG" 2>/dev/null; fi
     rm -f -- "$STATE_DIR/startup-failure"
     state_write startup-stage 'Iniciando o supervisor' || return 1
     rm -f -- "$STATE_DIR/stopped-boot" "$STATE_DIR/restart-request"

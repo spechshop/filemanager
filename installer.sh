@@ -696,6 +696,20 @@ fi
 # supervisão. Instalações existentes podem atualizar somente estes scripts.
 ensure_cmd flock util-linux
 ensure_cmd setsid util-linux
+
+# Quando o instalador roda como root para outra conta (SUDO_USER ou
+# FILEMANAGER_SERVICE_USER), o clone, o pcg e o estado pertencem ao root.
+# O serviço roda como FILEMANAGER_USER e o runtime-exec rejeita pcg sem
+# leitura (0700 root); entregue a árvore ao usuário do serviço antes de iniciar.
+if [ "$IS_ROOT" -eq 1 ] && [ "$FILEMANAGER_USER" != "root" ]; then
+    FILEMANAGER_GROUP="$(id -g "$FILEMANAGER_USER" 2>/dev/null)"
+    if run_priv chown -R "$FILEMANAGER_USER${FILEMANAGER_GROUP:+:$FILEMANAGER_GROUP}" "$CURRENT_DIR"; then
+        log "Arquivos da instalação ajustados para $FILEMANAGER_USER."
+    else
+        warn "Não foi possível ajustar o proprietário de $CURRENT_DIR para $FILEMANAGER_USER."
+    fi
+fi
+
 # shellcheck source=scripts/install-supervision.sh
 # A full repair resumes a server stopped for maintenance. A supervision-only
 # upgrade keeps its existing lifecycle policy, as does an explicit disable.
