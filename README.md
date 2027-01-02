@@ -2,6 +2,7 @@
 
 [![Security](https://github.com/spechshop/filemanager/actions/workflows/security.yml/badge.svg?branch=newterm)](https://github.com/spechshop/filemanager/actions/workflows/security.yml?query=branch%3Anewterm)
 [![Lifecycle](https://github.com/spechshop/filemanager/actions/workflows/lifecycle.yml/badge.svg?branch=newterm)](https://github.com/spechshop/filemanager/actions/workflows/lifecycle.yml?query=branch%3Anewterm)
+[![Compatibility](https://img.shields.io/badge/compatibility-PHP%208.3%2B%20%C2%B7%20Node%2022%2B-blue)](#requirements)
 
 <!-- Individual job status for the newterm branch (exact GitHub check names). refresh -->
 [![PHP 8.3](https://img.shields.io/github/check-runs/spechshop/filemanager/newterm?nameFilter=PHP%208.3%20syntax%2C%20static%20analysis%20and%20regressions&label=PHP%208.3)](https://github.com/spechshop/filemanager/actions/workflows/security.yml?query=branch%3Anewterm)
