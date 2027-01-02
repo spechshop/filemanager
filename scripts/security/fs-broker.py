@@ -82,6 +82,24 @@ def within(path, root):
     return path == root or path.startswith(root.rstrip('/') + '/')
 
 
+def json_text(value):
+    """True when the string can cross JSON to PHP unchanged. Non-UTF-8 names use
+    surrogateescape and would become lone surrogates rejected by json_decode."""
+    try:
+        value.encode('utf-8')
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def display_text(value):
+    """Escaped, reversible-looking view of a non-UTF-8 name (e.g. bad\\xffname).
+    The entry stays visible in listings instead of forcing terminal inspection."""
+    if json_text(value):
+        return value
+    return value.encode('utf-8', 'surrogateescape').decode('utf-8', 'backslashreplace')
+
+
 def expiration(value):
     if isinstance(value, bool) or not (isinstance(value, int) or (isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 16)):
         return 0
@@ -304,6 +322,7 @@ class Files:
         budget = self.request.get('directoryStatsSeconds', 0)
         deadline = time.monotonic() + min(budget * 3, 15)
         for name in os.listdir(fd):
+            display = display_text(name)
             try:
                 item = os.stat(name, dir_fd=fd, follow_symlinks=False)
                 link = stat.S_ISLNK(item.st_mode)
@@ -332,13 +351,13 @@ class Files:
                     finally:
                         if child is not None:
                             os.close(child)
-                result.append(dict(name=name, count=count, path=os.path.join(path.rstrip('/') or '/', name),
+                result.append(dict(name=display, count=count, path=os.path.join(path.rstrip('/') or '/', display),
                                    directory=stat.S_ISDIR(item.st_mode), link=link, size=size,
                                    mtime=item.st_mtime, atime=item.st_atime, ctime=item.st_ctime,
                                    permissions=stat.filemode(item.st_mode)))
             except (OSError, ValueError):
                 # Unreadable/broken/escaping individual links do not break navigation.
-                result.append(dict(name=name, path=os.path.join(path, name), denied=True))
+                result.append(dict(name=display, path=os.path.join(path, display), denied=True))
         return result
 
     def remove(self, path, seen=None):

@@ -235,6 +235,18 @@ class FilesystemTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 files.entries('/')
 
+    def test_non_utf8_names_do_not_break_listing_json(self):
+        files = self.files()
+        with open(os.path.join(os.fsencode(str(self.a)), b'bad\xffname'), 'wb') as handle:
+            handle.write(b'sentinel')
+        entries = files.entries(str(self.a))
+        reply = json.dumps({'ok': True, 'entries': entries}, ensure_ascii=True)
+        self.assertNotIn('\\udc', reply)
+        odd = [entry for entry in entries if entry.get('name') == 'bad\\xffname']
+        self.assertEqual(len(odd), 1)
+        self.assertFalse(odd[0].get('denied'))
+        self.assertTrue(any(entry.get('name') == 'keep' for entry in entries if not entry.get('denied')))
+
     def test_multiple_independent_roots_and_compatible_links(self):
         files = self.files()
         os.symlink(self.b, self.a / 'logs')

@@ -209,6 +209,27 @@ test('real Swoole HTTP + WebSocket denied operations have no file/upload/process
         const tree = await fetch(`${base}/treeDetails?tokenBrowser=owner&dir=/`);
         assert.equal(tree.status, 200);
         assert.equal(tree.headers.get('X-FileManager-Root'), path.join(tmp, 'files'));
+        // A single non-UTF-8 filename must not turn every listing into HTTP 403.
+        const oddFile = Buffer.concat([Buffer.from(path.join(tmp, 'files/')), Buffer.from('odd'), Buffer.from([0xff]), Buffer.from('.txt')]);
+        fs.writeFileSync(oddFile, 'ODD');
+        fs.writeFileSync(path.join(tmp, 'files/.htaccess'), 'Require all denied\n');
+        fs.writeFileSync(path.join(tmp, 'files/cert.pfx'), 'PFX');
+        try {
+            const treeWithOdd = await fetch(`${base}/treeDetails?tokenBrowser=owner&dir=/`);
+            assert.equal(treeWithOdd.status, 200, output);
+            const treeNames = Object.values(await treeWithOdd.json());
+            assert.ok(treeNames.includes('keep'));
+            assert.ok(treeNames.includes('.htaccess'), '.htaccess must be listed');
+            assert.ok(treeNames.includes('cert.pfx'), '.pfx must be listed');
+            assert.ok(treeNames.includes('odd\\xff.txt'), 'non-UTF-8 name must stay visible in tree listing');
+            const listingWithOdd = await fetch(`${base}/syncPath?tokenBrowser=owner&path=`);
+            assert.equal(listingWithOdd.status, 200, output);
+            const listedOdd = await listingWithOdd.json();
+            assert.ok(listedOdd.information.some(file => file.path === sentinel));
+            assert.ok(listedOdd.information.some(file => file.name === '.htaccess'));
+            assert.ok(listedOdd.information.some(file => file.name === 'cert.pfx'));
+            assert.ok(listedOdd.information.some(file => file.name === 'odd\\xff.txt'), 'non-UTF-8 name must stay visible in folder listing');
+        } finally { fs.unlinkSync(oddFile); }
         const issued = await fetch(base + '/accessTicket', {method: 'POST', headers: {Authorization: 'Bearer owner'}, body: JSON.stringify({kind: 'websocket', socket: 'owner-ticket-session'})});
         assert.equal(issued.status, 200);
         const ticket = (await issued.json()).ticket;
